@@ -68,10 +68,11 @@ local lines, loops = {}, {}
 local realPrint = print
 print = function(s) lines[#lines + 1] = s end
 NotifyOnNewObject = function() end
-ExecuteInGameThread = function(f) f() end
 FindAllOf = function() return nil end
 FindFirstOf = function() return nil end
-LoopAsync = function(_, f) loops[#loops + 1] = f end
+-- LoopAsync and ExecuteAsync are left out: they run off the game thread and crash the game.
+LoopInGameThreadWithDelay = function(_, f) loops[#loops + 1] = f end
+ExecuteInGameThreadWithDelay = function(_, f) f() end
 dofile(script)
 local loaded
 for _, l in ipairs(lines) do

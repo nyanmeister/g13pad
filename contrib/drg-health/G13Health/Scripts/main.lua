@@ -131,6 +131,11 @@ local function writeFeed(line)
 	return true
 end
 
+if not LoopInGameThreadWithDelay then
+	print("[G13Health] not started: needs UE4SS 4.0, or a 3.0.1 beta that has LoopInGameThreadWithDelay\n")
+	return
+end
+
 -- ------------------------------------------------------------ pawn tracking (events)
 local cachedPawn = nil
 local candidates = {}
@@ -146,7 +151,9 @@ local eventsOk = pcall(function()
 	NotifyOnNewObject("/Script/FSD.PlayerCharacter", noteCandidate)
 end)
 
-ExecuteInGameThread(function()
+-- Later, because this script loads on another thread than the game's: the two must not
+-- be inside this Lua state at once.
+ExecuteInGameThreadWithDelay(1000, function()
 	local all = FindAllOf("PlayerCharacter")
 	if all then
 		for _, p in ipairs(all) do
@@ -332,28 +339,27 @@ end
 -- --------------------------------------------------------------------- the loop
 local lastLine = nil
 local lastWrite = 0
-LoopAsync(config.poll_ms, function()
-	ExecuteInGameThread(function()
-		local pawn = getMyPawn()
-		if not pawn then
-			pawnlessTicks = pawnlessTicks + 1
-			-- events missing or quiet for 15 s: one scan per 5 s is allowed
-			if (not eventsOk or pawnlessTicks >= 75) and pawnlessTicks % 25 == 0 then
-				pawn = getMyPawnByScan()
-			end
-		else
-			pawnlessTicks = 0
+-- Not LoopAsync, not even around ExecuteInGameThread: UE4SS runs it on a thread of its own
+-- without a lock, while the game's may be inside this Lua state, and the game crashes.
+LoopInGameThreadWithDelay(config.poll_ms, function()
+	local pawn = getMyPawn()
+	if not pawn then
+		pawnlessTicks = pawnlessTicks + 1
+		-- events missing or quiet for 15 s: one scan per 5 s is allowed
+		if (not eventsOk or pawnlessTicks >= 75) and pawnlessTicks % 25 == 0 then
+			pawn = getMyPawnByScan()
 		end
-		local l = line(pawn)
-		local now = os.time()
-		if l ~= lastLine or now - lastWrite >= config.heartbeat_s then
-			if writeFeed(l) then
-				lastLine = l
-				lastWrite = now
-			end
+	else
+		pawnlessTicks = 0
+	end
+	local l = line(pawn)
+	local now = os.time()
+	if l ~= lastLine or now - lastWrite >= config.heartbeat_s then
+		if writeFeed(l) then
+			lastLine = l
+			lastWrite = now
 		end
-	end)
-	return false -- keep looping
+	end
 end)
 
 print(string.format("[G13Health] loaded; feed %s (%s), poll %d ms, ttl %d s (pawn events: %s)\n",

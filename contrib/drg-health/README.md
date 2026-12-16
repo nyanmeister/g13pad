@@ -5,7 +5,7 @@ g13pad health meter (`docs/health-meter.md`) with the dwarf's health and shield.
 
 ## Install
 
-With UE4SS already in the game (`FSD/Binaries/Win64/ue4ss/`), close the game and run:
+With UE4SS 4.0 (or a late 3.0.1 beta) already in the game (`FSD/Binaries/Win64/ue4ss/`), close the game and run:
 
 ```sh
 ./install.sh
