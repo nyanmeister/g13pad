@@ -70,6 +70,7 @@ impl Sandbox {
             ("G13MAP_PIPE", s.dir.join("pipe")),
             ("G13MAP_OUT_PIPE", s.dir.join("out")),
             ("XDG_RUNTIME_DIR", s.dir.join("runtime")),
+            ("G13MAP_VOICE_DIR", s.dir.join("runtime/g13map/voice")),
             ("G13MAP_ANALOG", PathBuf::from("1")),
             ("G13MAP_ANALOG_MAP", s.dir.join("analog.map")),
             ("G13MAP_UNIT", PathBuf::from("0")),

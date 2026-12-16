@@ -26,6 +26,12 @@ The neutral LCD logo is original rendered text, not the upstream branded bitmap.
 Upstream product photographs and sample bind files are omitted. Logitech
 and Xbox names identify hardware/protocol compatibility; this project is independent.
 
+`contrib/mumble-voice/vendor/MumblePlugin.h` is the unmodified Mumble v1.5.939
+public plugin API header, copyright The Mumble Developers, under the BSD license
+in that directory's `LICENSE`. The optional plugin links the target Mumble's Qt
+Core and uses nlohmann-json headers for lossless settings edits. Those system
+dependencies are not bundled. The plugin is original GPLv3-or-later code.
+
 The fortress LCD's 9x9 dwarf sprite is a monochrome adaptation of Bachsau's
 [Dwarf Fortress Icon](https://commons.wikimedia.org/wiki/File:Dwarf_Fortress_Icon.svg),
 dedicated to the public domain under

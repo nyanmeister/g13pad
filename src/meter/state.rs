@@ -47,6 +47,10 @@ pub struct Extra {
     pub breath: Option<Resource>,
     /// `cap C`: the health the bar is capped at, percent (hard damage).
     pub cap: Option<u32>,
+    /// Health regen target as a percentage of base health.
+    pub regen_health: Option<u32>,
+    /// Armor regen target as a percentage of maximum armor.
+    pub regen_armor: Option<u32>,
     /// `rank R`: a style rank, an index into `RANKS`.
     pub rank: Option<u8>,
     /// `style S`: the rank's own meter, percent.
@@ -83,6 +87,8 @@ impl Extra {
         defense: None,
         breath: None,
         cap: None,
+        regen_health: None,
+        regen_armor: None,
         rank: None,
         style: None,
         time: None,

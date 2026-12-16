@@ -65,7 +65,8 @@ green above 75, yellow, orange, red with a flash on every beat, blue over 100 fo
 overshield, and three dark seconds on a drop to zero before the search for a pulse.
 
 A game feeds it one line at a time through a small mod or script. Feeders for Deep Rock
-Galactic (with an [installer](contrib/drg-health/README.md) for its UE4SS mod), the Doom
+Galactic and Rogue Core (UE4SS mods, each with an installer:
+[DRG](contrib/drg-health/README.md), [Rogue Core](contrib/rogue-core-health/README.md)), the Doom
 engines, GoldSource and Source engine games, Terraria, ULTRAKILL and
 Dwarf Fortress are in `contrib/`; Counter-Strike 2 posts straight to the watcher; Factorio
 and Noita are read from outside the game by an observer that wraps the Steam launch
@@ -81,16 +82,25 @@ energy endurance/recovery. Its [configurable installer](contrib/everspace-health
 sets up the native Linux observer and an optional profile/window rule.
 ULTRAKILL also has a separate Combat view for accuracy, average style points per
 minute and deaths; its [installer](contrib/ultrakill-health/README.md) preserves the Health view.
+Zero-K has an **off-screen alert** view: a compass arrow, event name and age, and
+severity-coloured backlight fed by its LuaUI widget. The package ships the widget and
+relay installer at `/usr/share/g13pad/zero-k/install.sh`; see the
+[Zero-K setup and feed](docs/notes/zero-k.md).
 `g13map health demo` runs the states on your own panel. See
 [the health meter](docs/health-meter.md) and, for adding a game, [AGENTS.md](AGENTS.md).
 
 The same list, under **This computer**, has three machine-wide displays.
 **Computer load** shows CPU, memory and I/O stalls with a 90-second history.
-**Microphone and volume** shows default mic/output state and a scrolling mic-level
+**Voice** shows the selected mic/output state and a scrolling mic-level
 history, with red backlight for a muted mic and green for an open mic. A key's **Sound**
 tab provides mic mute/gain and output mute/volume controls. A profile shows one thing at
 a time; the saved picture is kept underneath. See [System pressure](docs/system-pressure.md)
 and [System audio](docs/system-audio.md).
+The separate **Mumble** display combines Mumble's mute/transmit state with its
+actual recording source: one status label, a microphone histogram and current dB.
+Red mute labels distinguish SYSTEM, MUMBLE and BOTH; blue means transmission.
+See the [Mumble integration](contrib/mumble-voice/README.md). Discord has a separate
+placeholder while its state provider is pending.
 **Coding agent turn** shows Claude Code or Codex activity, a turn stopwatch,
 background agents and a green ready screen. Questions blink slowly in the current
 turn colour; automatic review stays steady yellow, while human permission requests
@@ -221,7 +231,9 @@ g13map profile run gaming G5 firefox # a program on a key; g13map-watch starts i
 g13map profile run gaming G6 hold arecord -f cd ~/clip.wav  # while the key is held
 g13map profile rgb gaming 31 0 127  # backlight; leds, stick, controller, lcd, mic likewise
 g13map profile health gaming feed   # the screen shows the meter (off, feed, cs2, log, retroarch, dolphin)
-g13map profile pressure gaming on   # or mpv, mpd, audio: the machine-wide displays
+g13map profile pressure gaming on   # or mpv, mpd, voice: the machine-wide displays
+g13map profile mumble voicechat on  # Mumble mute/transmission (contrib/mumble-voice plugin)
+g13map profile alert zero-k on      # Zero-K off-screen event compass (install its widget first)
 g13map modes set 3 gaming           # M1+M2 held selects this profile; modes on|off|show
 g13map focus set steam gaming       # window rule by class; focus windows lists them
 g13map import FILE NAME             # keep an existing driver's bindings

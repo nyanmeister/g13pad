@@ -1,7 +1,7 @@
 # Zero-K: off-screen alerts on the glass
 
 Built 2026-11-04 (Claude, Fable 5.1) from the design picked 2026-10-27 (compass, option B
-of `G13 Review/mockup-20261027`). First RTS integration.
+of `G13 Review/mockup-20261027`). First RTS integration. Packaged from 0.3.15 onward.
 
 ## What it is
 
@@ -38,8 +38,11 @@ writes one; `g13map alert demo` plays four states over twenty seconds.
   feed, validating it through the same parser first. The relay is a user service,
   `g13map-zerok-relay.service`, installed by `tools/zero-k/install.sh` (which also copies
   the widget into `<Zero-K>/LuaUI/Widgets/`); `--uninstall` removes all three.
-- The profile: `g13map profile alert zero-k on`; the focus rule `spring → zero-k` puts it
-  on the game's window.
+- Install from a packaged build with
+  `/usr/share/g13pad/zero-k/install.sh`. From a source checkout, run
+  `tools/zero-k/install.sh`. The profile is `g13map profile alert zero-k on`; the focus
+  rule `spring → zero-k` puts it on the game's window. `--uninstall` removes the widget,
+  relay service and feed file.
 
 ## Verified
 
@@ -49,8 +52,9 @@ writes one; `g13map alert demo` plays four states over twenty seconds.
   (`G13MAP_ALERT_DUMP=DIR cargo test --lib alert::dump -- --ignored`).
 - Relay end to end: a line written to `<Zero-K>/g13pad_alerts.txt` appeared in the runtime
   feed within 600 ms. Demo played on the pad under the zero-k profile.
-- Not yet verified: the widget inside a real game (loading as a local widget, the
-  `os.time` and camera calls, the volume of alerts in play). First game decides that.
+- The widget loaded in a real campaign fight on 2026-11-04 and the display worked on the
+  physical pad. The one-fight/one-alert cooldown was added after that play test. Longer
+  play is still useful for tuning alert volume.
 
 ## Later
 

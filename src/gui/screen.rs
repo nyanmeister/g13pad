@@ -610,5 +610,6 @@ fn group_of(display: Display) -> &'static str {
         Display::Health(_) | Display::Combat | Display::Ship | Display::Alert => "Games",
         Display::Mpv | Display::Mpd => "Media",
         Display::Audio | Display::Pressure | Display::Agent => "This computer",
+        Display::Mumble | Display::Discord => "Voice applications",
     }
 }

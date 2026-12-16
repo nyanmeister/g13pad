@@ -1,10 +1,10 @@
 # System tools and audio
 
 The editor's **Shows** list (click the screen) has the machine-wide displays under
-**This computer**: **Computer load** and **Microphone and volume**. A profile shows one
+**This computer**: **Computer load** and **Voice**. A profile shows one
 thing at a time; the kept picture stays underneath.
 
-With **Microphone and volume** chosen, pick the **Mic** in the editor. **System
+With **Voice** chosen, pick the **Mic** in the editor. **System
 default** follows the desktop's current default input; the selector shows which
 device that resolves to. Pick a specific input to keep using it across changes
 to the desktop default. The same selector is available in the **Sound** binding
@@ -20,7 +20,7 @@ microphone automatically. The microphone's actual system mute state sets the
 pad's backlight: **red when muted, green when unmuted**. Green means the input is
 open, including while silent; it does not promise that a particular program is
 transmitting or recording. An unavailable input/server is also red, labelled
-**MIC UNAVAILABLE**. Yellow is reserved for future program integration states.
+**MIC UNAVAILABLE**. The separate Mumble display uses amber for unavailable state.
 
 The LCD shows microphone mute/gain, output mute/volume and the selected input's
 description. Its bottom trace covers 6.4 seconds on a fixed −60 to 0 dBFS scale. It uses
@@ -33,8 +33,21 @@ unmute, mic level up/down, output mute or listening volume up/down. Each press
 changes the observed selected microphone or default output. Levels move by five percentage points,
 preserving channel balance; raises stop at 100% and leave existing boosted levels
 unchanged. Actions work through the watcher even when M-Sum and window rules are
-off, and do not require the System audio screen. This stage has no OBS/Mumble
-recording, deafen, per-application mute or transmit-state integration.
+off, and do not require the Voice screen. These controls operate on system audio.
+
+For Mumble's own mute and actual transmission state, choose **Mumble** under
+**Voice applications** and install its [read-only plugin](../contrib/mumble-voice/README.md).
+Mumble uses red for self-muted/deafened, green for unmuted and blue for actual
+transmission, including Voice Activity. **Discord (not configured)** is a separate
+placeholder; it does not infer Discord's speaking state from the microphone.
+Existing `# audio on` profiles keep working; `g13map profile voice` is an alias.
+
+Mumble also observes its actual system recording source: red means either mute,
+labelled **MUTED (SYSTEM)**, **MUTED (MUMBLE)** or **MUTED (BOTH)**. Its microphone
+histogram and current dB number follow that source rather than the desktop
+default. Source changes clear the graph; missing levels stay unknown and do not
+erase a known Mumble mute. Generic Voice and existing Sound bindings retain their
+profile microphone selection.
 
 **Save** keeps bindings and the display choice; **Revert** restores saved choices.
 The editor has display/backlight priority. When it closes, audio repaints actual
@@ -42,7 +55,7 @@ state. Leaving System audio restores the new profile's normal backlight/picture.
 Only profiles that select it open the microphone level stream.
 
 ```sh
-g13map profile audio PROFILE on
+g13map profile voice PROFILE on
 g13map audio inputs
 g13map profile mic PROFILE SOURCE_NAME  # or default
 g13map profile bind PROFILE G1 '>AUDIO:mic-toggle;'

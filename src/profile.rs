@@ -84,6 +84,10 @@ pub enum Display {
     Pressure,
     /// Microphone and output state with a level history; the mic is `audio_mic`.
     Audio,
+    /// Mumble's own mute and transmission state, supplied by its read-only plugin.
+    Mumble,
+    /// Reserved application choice; no Discord state provider is configured yet.
+    Discord,
     /// MPD: what plays, its history, output levels.
     Mpd,
     /// The coding agent (Claude Code, Codex, ...): the turn, fed by the harness's hooks.
@@ -98,7 +102,7 @@ pub enum Display {
 
 impl Display {
     /// Every choice, in the order the editor lists them.
-    pub const ALL: [Self; 14] = {
+    pub const ALL: [Self; 16] = {
         use crate::meter::Reader;
         [
             Self::Picture,
@@ -112,6 +116,8 @@ impl Display {
             Self::Audio,
             Self::Pressure,
             Self::Agent,
+            Self::Mumble,
+            Self::Discord,
             Self::Combat,
             Self::Ship,
             Self::Alert,
@@ -129,7 +135,9 @@ impl Display {
             Self::Health(Reader::Dolphin) => "Dolphin achievements",
             Self::Mpv => "mpv: what is playing",
             Self::Mpd => "Music (MPD): what is playing",
-            Self::Audio => "Microphone and volume",
+            Self::Audio => "Voice",
+            Self::Mumble => "Mumble",
+            Self::Discord => "Discord (not configured)",
             Self::Pressure => "Computer load",
             Self::Agent => "Coding agent turn",
             Self::Combat => "Combat accuracy and style pace",
@@ -151,7 +159,9 @@ impl Display {
             Self::Health(Reader::Dolphin) => "Achievement progress and unlock cards from Dolphin's local log.",
             Self::Mpv => "Elapsed time and a progress bar for the video or track mpv is playing.",
             Self::Mpd => "Artist and title, play history and output levels from the music daemon.",
-            Self::Audio => "Whether the microphone is live or muted, its level, and the output volume.",
+            Self::Audio => "System microphone mute, level history and output volume.",
+            Self::Mumble => "Mumble mute and actual voice transmission: red muted, green unmuted, blue transmitting.",
+            Self::Discord => "Separate Discord integration choice. A Discord state provider is not implemented yet.",
             Self::Pressure => "How busy the CPU, memory and disks are.",
             Self::Agent => {
                 "What the coding assistant (Claude Code, Codex) is doing this turn, fed by the harness's hooks: the activity, a stopwatch, and backlight alerts for permission, failures and idle."
@@ -189,6 +199,9 @@ impl Display {
     }
     /// The display an `on` of this word selects (the health line has modes, not on/off).
     pub(crate) fn switch(word: &str) -> Option<Self> {
+        if word == "voice" {
+            return Some(Self::Audio);
+        }
         Self::ALL
             .into_iter()
             .find(|d| !matches!(d, Self::Picture | Self::Health(_)) && d.word() == word)
@@ -201,6 +214,8 @@ impl Display {
             Self::Mpv => "mpv",
             Self::Pressure => "pressure",
             Self::Audio => "audio",
+            Self::Mumble => "mumble",
+            Self::Discord => "discord",
             Self::Mpd => "mpd",
             Self::Agent => "agent",
             Self::Combat => "combat",
@@ -589,11 +604,13 @@ mod tests {
     /// either side of the `Display` change read the same.
     #[test]
     fn every_display_round_trips_and_keeps_the_rest() {
-        const WORDS: [&str; 9] = [
+        const WORDS: [&str; 11] = [
             "# health ",
             "# mpv on",
             "# pressure on",
             "# audio on",
+            "# mumble on",
+            "# discord on",
             "# mpd on",
             "# agent on",
             "# combat on",
@@ -620,11 +637,22 @@ mod tests {
             assert_eq!(p.needs_watcher(), display != Display::Picture);
             assert_eq!(p.health().is_some(), matches!(display, Display::Health(_)));
         }
-        assert_eq!(Display::ALL.len(), 14);
+        assert_eq!(Display::ALL.len(), 16);
         assert_eq!(
             Profile::parse("# health cs2").0.display.line().as_deref(),
             Some("health cs2")
         );
+    }
+
+    #[test]
+    fn voice_alias_keeps_legacy_audio_profiles_compatible() {
+        for text in ["# audio on", "# voice on"] {
+            let (profile, notes) = Profile::parse(text);
+            assert!(notes.is_empty());
+            assert_eq!(profile.display, Display::Audio);
+            assert_eq!(profile.display.label(), "Voice");
+            assert!(profile.to_text().contains("# audio on"));
+        }
     }
     /// Expected values worked out by hand from the rule, not from running the parser: the
     /// last live-display line wins, a replaced one is noted, `off` clears only its own.

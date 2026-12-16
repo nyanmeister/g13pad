@@ -87,6 +87,10 @@ wait                               connected, no health yet
 HEALTH[/MAX] [shield S[/MAX]] [helmet on|off]
                                    health (over 100% is an overshield), the shield, and
                                    whether the head is covered (the shield bar is solid)
+... regen HTARGET ATARGET          health and armor regen targets. Each is a percentage,
+                                   VALUE/MAX, or `-` to omit that marker. Above the
+                                   current fill, health gets a checkerboard up to the
+                                   target and armor gets a dotted tick at the target.
 ... ttl SECONDS                    the line expires unless rewritten in time
 ... deaths N                       a death tally, at the right of the lower band (a
                                    `time` stacks beneath it as H:MM)

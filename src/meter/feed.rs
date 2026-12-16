@@ -79,6 +79,20 @@ pub fn parse(text: &str, written: SystemTime, now: SystemTime) -> Option<State> 
                 (State::Health { helmet, .. }, "off") => *helmet = false,
                 _ => return None,
             },
+            "regen" => {
+                let State::Health { extra, .. } = &mut state else {
+                    return None;
+                };
+                let target = |word| {
+                    if word == "-" {
+                        Some(None)
+                    } else {
+                        percent(word).map(Some)
+                    }
+                };
+                extra.regen_health = target(value)?;
+                extra.regen_armor = target(words.next()?)?;
+            }
             "cap" | "rank" | "style" | "time" | "dash" | "rail" | "mana" | "defense" | "breath"
             | "battery" | "research" | "technology" | "attack" | "vehicle" | "pilot" => {
                 let State::Health { extra, .. } = &mut state else {
@@ -205,6 +219,14 @@ pub fn write(state: Option<State>, ttl: Option<Duration>) -> Result<(), String> 
             if let Some(c) = extra.cap {
                 s.push_str(&format!(" cap {c}"));
             }
+            if extra.regen_health.is_some() || extra.regen_armor.is_some() {
+                let token = |p: Option<u32>| p.map_or_else(|| "-".to_string(), |p| p.to_string());
+                s.push_str(&format!(
+                    " regen {} {}",
+                    token(extra.regen_health),
+                    token(extra.regen_armor)
+                ));
+            }
             if let Some(r) = extra.rank {
                 s.push_str(&format!(" rank {}", RANKS[r as usize % RANKS.len()]));
             }
@@ -300,6 +322,44 @@ mod tests {
 
         // T2 explicitly ends the game; the no-TTL health left at T1 cannot revive it.
         assert_eq!(read(), None);
+    }
+
+    #[test]
+    fn regen_targets_parse() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        for (line, health, armor) in [
+            // 9 of 12 is 75%, and 7 of 16 is 43.75%, rounded to 44%.
+            ("50 shield 20 regen 9/12 7/16 ttl 9", Some(75), Some(44)),
+            ("50 shield 20 regen - 65", None, Some(65)),
+            ("50 shield 20 regen 80 -", Some(80), None),
+            ("50 shield 20", None, None),
+        ] {
+            let Some(State::Health {
+                pct, shield, extra, ..
+            }) = parse(line, now, now)
+            else {
+                panic!("expected a health state for {line}");
+            };
+            assert_eq!((pct, shield), (50, 20), "{line}");
+            assert_eq!(
+                (extra.regen_health, extra.regen_armor),
+                (health, armor),
+                "{line}"
+            );
+        }
+        for line in ["50 regen 80", "50 regen 80 1/0", "50 regen bad -"] {
+            assert!(parse(line, now, now).is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn regen_targets_survive_writing_a_health_line() {
+        let _sandbox = Sandbox::new("feed-regen");
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        let state = parse("50 shield 20 regen - 7/16", now, now);
+        assert!(state.is_some());
+        write(state, None).unwrap();
+        assert_eq!(read(), state);
     }
 
     #[test]

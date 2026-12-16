@@ -22,6 +22,10 @@ Since 0.2.97 three generic words ride the same line: `deaths N`, `count LABEL VA
 (up to four) and `foe LABEL CUR/MAX`; the grammar block in [health-meter](../health-meter.md)
 has them. A named word earns its place by recurring across games; anything else is a `count`.
 
+- `regen HTARGET ATARGET` supplies optional health and armor regen targets on a health
+  line. Each is a percentage, a `VALUE/MAX` pair using base health or maximum armor,
+  or `-` for an absent target. The meter draws a health stipple up to the target and a
+  dotted armor tick at the target when the respective target is above the current fill.
 - Always send `ttl` from a feeder that can die with the game; the watcher then ends the
   meter by itself. A feeder that only speaks on changes should still rewrite every few
   seconds to keep the ttl alive.

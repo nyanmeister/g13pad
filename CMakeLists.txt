@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(g13pad VERSION 0.3.12 LANGUAGES C CXX)
+project(g13pad VERSION 0.3.16 LANGUAGES C CXX)
 include(GNUInstallDirs)
 include(CTest)
 install(DIRECTORY contrib/df-health/
@@ -9,6 +9,8 @@ if(BUILD_TESTING)
   if(G13PAD_LUAC)
     add_test(NAME dfhack-collector-syntax
       COMMAND ${G13PAD_LUAC} -p "${CMAKE_CURRENT_SOURCE_DIR}/contrib/df-health/g13-lcd.lua")
+    add_test(NAME zero-k-widget-syntax
+      COMMAND ${G13PAD_LUAC} -p "${CMAKE_CURRENT_SOURCE_DIR}/tools/zero-k/g13pad_alerts.lua")
   endif()
   find_program(G13PAD_LUA lua)
   if(G13PAD_LUA)
@@ -20,7 +22,10 @@ endif()
 install(DIRECTORY contrib/terraria-health/
   DESTINATION ${CMAKE_INSTALL_DATADIR}/g13pad/terraria-health
   USE_SOURCE_PERMISSIONS)
-foreach(integration drg-health everspace-health ultrakill-health)
+install(DIRECTORY tools/zero-k/
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/g13pad/zero-k
+  USE_SOURCE_PERMISSIONS)
+foreach(integration drg-health rogue-core-health everspace-health ultrakill-health)
   install(DIRECTORY contrib/${integration}/
     DESTINATION ${CMAKE_INSTALL_DATADIR}/g13pad/${integration}
     USE_SOURCE_PERMISSIONS)
@@ -36,6 +41,13 @@ find_library(LOG4CPP_LIBRARY log4cpp REQUIRED)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+option(G13PAD_BUILD_MUMBLE "Build the Mumble voice-state plugin (match Mumble's Qt major)" OFF)
+if(G13PAD_BUILD_MUMBLE)
+  add_subdirectory(contrib/mumble-voice)
+  install(TARGETS g13pad-mumble LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/g13pad/mumble-voice)
+endif()
+install(DIRECTORY contrib/mumble-voice/ DESTINATION ${CMAKE_INSTALL_DATADIR}/g13pad/mumble-voice
+  USE_SOURCE_PERMISSIONS)
 set(G13PAD_SANITIZER "" CACHE STRING "Driver checks: address,undefined or thread (Clang recommended)")
 option(G13PAD_BUILD_EDITOR "Build the Rust editor" ON)
 option(G13PAD_BUILD_CLI "Build the Rust CLI, watcher and panel output" ON)
@@ -478,7 +490,15 @@ foreach(icon g13pad g13pad-disconnected)
 endforeach()
 install(FILES LICENSE NOTICE.md docs/installation.md docs/migration.md docs/provenance.md docs/steam-input.md docs/building.md docs/controller-bindings.md docs/system-audio.md docs/mpd-statistics.md docs/mpd-music.md
   DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/g13pad)
+install(FILES docs/notes/zero-k.md
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/g13pad RENAME zero-k.md)
 install(DIRECTORY LICENSES/ DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/g13pad)
+
+if(BUILD_TESTING)
+  add_test(NAME zero-k-package-assets
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-zero-k-install.sh"
+      "${CMAKE_BINARY_DIR}")
+endif()
 
 # The OBS source plugin: the pad as a source beside the input-overlay ones (obs/).
 option(G13PAD_BUILD_OBS "Build the OBS source plugin (needs libobs and jansson)" ON)

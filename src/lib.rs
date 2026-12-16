@@ -63,6 +63,7 @@ pub mod ship;
 mod test_support;
 #[cfg(feature = "editor")]
 pub mod text_options;
+pub mod voice;
 mod wfocus;
 mod xfocus;
 

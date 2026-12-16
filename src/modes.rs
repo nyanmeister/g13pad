@@ -286,6 +286,8 @@ impl Panel {
             }
             Display::Mpv => Screen::Loop(crate::mpv::start(rest)),
             Display::Pressure => Screen::Loop(crate::pressure::start(rest)),
+            Display::Mumble => Screen::Loop(crate::voice::start(rest, false)),
+            Display::Discord => Screen::Loop(crate::voice::start(rest, true)),
             Display::Combat => Screen::Loop(crate::screen::fed(
                 rest,
                 profile,

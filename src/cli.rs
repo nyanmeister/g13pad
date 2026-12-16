@@ -35,7 +35,10 @@ const HELP: &str = "g13map — Logitech G13 configuration
   g13map profile alert NAME on|off     compass to off-screen events from a game widget
   g13map profile mpv NAME on|off       select mpv playback diagnostics and progress
   g13map profile mpd NAME on|off       select MPD playback and listening history
-  g13map profile audio NAME on|off     select System audio (mic state and level history)
+  g13map profile voice NAME on|off     select Voice (system mic and volume; audio is an alias)
+  g13map profile mumble NAME on|off    Mumble mute and actual voice transmission
+  g13map profile discord NAME on|off   reserved Discord choice (not configured yet)
+  g13map mumble status                read Mumble plugin state without changing the pad
   g13map profile mic NAME SOURCE      choose source identity, or default, for this profile
   g13map audio inputs                 list available microphone/source identities
   g13map audio status                 show selected profile's mic and default output state
@@ -390,6 +393,7 @@ pub fn dispatch(args: &[String]) -> Result<String, String> {
         ["music", action] => g13pad_music::request(action),
         ["mpd", rest @ ..] => crate::mpd::command(rest),
         ["audio", rest @ ..] => crate::audio::command(rest),
+        ["mumble", rest @ ..] => crate::voice::command(rest),
         ["ra", "launch", rest @ ..] => crate::ra::launch(rest),
         ["ra", "fzero", rest @ ..] => crate::ra::fzero_command(rest),
         ["ra", "bn2", rest @ ..] => crate::ra::bn2_command(rest),

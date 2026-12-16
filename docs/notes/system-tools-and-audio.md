@@ -42,6 +42,22 @@ user's live queue/audio routing. See [MPD playback](docs/mpd-statistics.md).
 
 ## Native audio mainloop
 
+Mumble's display combines its plugin's app-state feed with a native capture
+source selected by writer PID (`audio/capture.rs`, `Client::connect_capture`).
+Resolve source-output ownership, then the actual source; missing or ambiguous
+captures must not fall back to defaults. Keep system and app mute independent;
+known Mumble mute survives missing levels. Input peaks are not transmission.
+The live worker retains 160 level samples and resets them on source/PID changes,
+including while the editor owns the panel. Setup and feed details:
+[`contrib/mumble-voice/README.md`](../../contrib/mumble-voice/README.md).
+
+Retire the old peak stream **before exposing a new source identity**. The new
+native source-move test caught an event batch starting another query before
+`tick` reached its usual stream reset; the old peak briefly appeared under the
+new name. Capture peaks must also be unavailable when the source becomes
+ambiguous. `capture_source_mute_levels_moves_and_ambiguity` reaches this boundary
+on private null audio with a known tone; no host mute/routing changes.
+
 The native audio mainloop must drain a bounded batch of ready events before the
 worker sleeps. A single `pa_mainloop_iterate` per 20 ms fell behind PipeWire-Pulse
 peak traffic and timed out device queries after 10–16 seconds despite a present mic.

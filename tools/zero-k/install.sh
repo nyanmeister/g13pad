@@ -1,13 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Installs the Zero-K alert widget and the relay that moves its lines into g13pad's feed.
-#   tools/zero-k/install.sh [--zerok DIR] [--g13map PATH] [--uninstall]
+#   install.sh [--zerok DIR] [--g13map PATH] [--uninstall]
 # The widget lands in DIR/LuaUI/Widgets; the relay runs as a user service watching
 # DIR/g13pad_alerts.txt (LuaUI can only write inside the game's own folder).
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 zerok=${ZEROK_DIR:-$HOME/.local/share/Steam/steamapps/common/Zero-K}
-g13map=$(command -v g13map || true)
+g13map=${G13MAP_BIN:-}
 uninstall=0
 while [ $# -gt 0 ]; do
   case $1 in
@@ -17,6 +17,14 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
+if [ -z "$g13map" ]; then
+  if [ -x /usr/bin/g13map ]; then
+    # A generated service must outlive development caches and /tmp-backed builds.
+    g13map=/usr/bin/g13map
+  else
+    g13map=$(command -v g13map || true)
+  fi
+fi
 unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/g13map-zerok-relay.service"
 widget="$zerok/LuaUI/Widgets/g13pad_alerts.lua"
 if [ "$uninstall" = 1 ]; then

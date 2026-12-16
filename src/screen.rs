@@ -51,6 +51,7 @@ impl Live {
             while !stop_worker.load(Ordering::Relaxed) {
                 if crate::lcd::editor_open() {
                     shown = None; // the editor drew over us: our next frame goes up again
+                    sent = None; // the editor may also have replaced the backlight colour
                     thread::park_timeout(Duration::from_millis(250));
                     continue;
                 }

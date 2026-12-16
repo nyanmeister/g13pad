@@ -25,8 +25,13 @@ second. What made it work:
   Other games have similar dumps or a UE4SS object dump can make one.
 - **Track the pawn with construction events** (`NotifyOnNewObject`) and check
   `IsLocallyControlled()`; never scan all objects on a timer, loading screens churn
-  objects and the poll will stutter the game. Everything that touches a UObject runs
-  inside `ExecuteInGameThread`, under `pcall`.
+  objects and the poll will stutter the game. Reads go under `pcall`.
+- **Poll with `LoopInGameThreadWithDelay`, never `LoopAsync`.** `LoopAsync`, `ExecuteAsync`
+  and `ExecuteWithDelay` run Lua on a second thread with no lock, and wrapping the body in
+  `ExecuteInGameThread` does not help: the closure is still made on the wrong thread. The
+  game then crashes at random places inside Lua, rarely at 200 ms and within seconds at 1 ms,
+  which is how to test for it. A one-off job at load is `ExecuteInGameThreadWithDelay(1000, …)`.
+  These need UE4SS 4.0 or a late 3.0.1 beta.
 - **The 100% point is not the first maximum you see.** On DRG's Space Rig the pawn
   reports its maximum without perks; the mission dwarf reports it with them. "The
   lowest maximum seen" therefore took the rig's and read a perked dwarf as 114%. The

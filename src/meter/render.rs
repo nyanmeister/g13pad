@@ -266,6 +266,8 @@ pub(super) fn ring(bm: &mut Bitmap, hx: i32, hy: i32, w: i32, h: i32, out: i32) 
 /// above it when there is any shield: hatched, or solid when the head is covered too.
 /// `shield` may run to twice the bar: the second hundred thickens it from the left.
 /// `cap` hatches the bar from there to full: health the game has taken away for now.
+/// Regen targets are measured in bar pixels and mark the unfilled part of each bar.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn bars(
     bm: &mut Bitmap,
     fill: i32,
@@ -273,6 +275,8 @@ pub(super) fn bars(
     solid: bool,
     notches: &[i32],
     cap: Option<i32>,
+    h_regen: Option<i32>,
+    a_regen: Option<i32>,
 ) {
     if let Some(cap) = cap {
         for x in BAR_X + cap.clamp(0, BAR_W)..BAR_X + BAR_W {
@@ -288,7 +292,17 @@ pub(super) fn bars(
         bm.put(x, 34, false);
         bm.put(x, 42, false);
     }
-    bm.fill(BAR_X, 36, fill.clamp(0, BAR_W), 5, true);
+    let fill = fill.clamp(0, BAR_W);
+    bm.fill(BAR_X, 36, fill, 5, true);
+    if let Some(target) = h_regen {
+        for x in BAR_X + fill..BAR_X + target {
+            for y in 36..=40 {
+                if (x + y) % 2 == 0 {
+                    bm.plot(x, y);
+                }
+            }
+        }
+    }
     let hatch = |bm: &mut Bitmap, x: i32, y: i32| {
         if solid || (x + y) % 2 == 0 {
             bm.plot(x, y);
@@ -302,6 +316,13 @@ pub(super) fn bars(
     for x in BAR_X..BAR_X + (shield - BAR_W).clamp(0, BAR_W) {
         hatch(bm, x, SHIELD_TOP - 1);
         hatch(bm, x, SHIELD_TOP + 3);
+    }
+    if let Some(target) = a_regen.filter(|&target| target > shield) {
+        for y in 29..=33 {
+            if y % 2 == 0 {
+                bm.plot(BAR_X + target, y);
+            }
+        }
     }
 }
 
@@ -518,6 +539,12 @@ impl Meter {
             helmet,
             &self.tuning.notches(),
             extra.cap.map(|c| (BAR_W * c.min(100) as i32 + 50) / 100),
+            extra
+                .regen_health
+                .map(|p| (BAR_W * p.min(100) as i32 + 50) / 100),
+            extra
+                .regen_armor
+                .map(|p| (BAR_W * p.min(100) as i32 + 50) / 100),
         );
         // In the alarm band every beat flashes for a tenth of a second: the panel, or
         // the trace alone.
@@ -784,6 +811,8 @@ impl Meter {
             false,
             &self.tuning.notches(),
             None,
+            None,
+            None,
         );
     }
 
@@ -843,7 +872,7 @@ impl Meter {
         }
         let [rx, ry] = self.tuning.readout;
         readout(bm, "--", rx, ry);
-        bars(bm, 0, 0, false, &self.tuning.notches(), None);
+        bars(bm, 0, 0, false, &self.tuning.notches(), None, None, None);
         let x = BAR_X + tri(t * 2 / tenths, BAR_W - 6);
         for dx in 0..6 {
             for y in 36..=40 {
@@ -1086,6 +1115,136 @@ fn dump_terminal_mockups() {
     text(&mut c, 86, 23, "LAST", 1);
     text(&mut c, 86, 32, last, 1);
     dump(&dir, "c", &c);
+}
+
+#[cfg(test)]
+#[test]
+fn regen_targets_mark_only_the_unfilled_bars() {
+    let now = SystemTime::UNIX_EPOCH;
+    let frame = |line| Meter::default().frame(feed::parse(line, now, now).unwrap());
+    let bm = frame("50 shield 20 regen 80 65");
+    // The 50% fill ends before column 80. The 80% target rounds to column 126,
+    // so columns 80 through 125 are stippled.
+    for (x, expected) in [
+        (79, [true; 5]),
+        (80, [true, false, true, false, true]),
+        (81, [false, true, false, true, false]),
+        (125, [false, true, false, true, false]),
+        (126, [false; 5]),
+    ] {
+        assert_eq!(
+            [36, 37, 38, 39, 40].map(|y| bm.get(x, y)),
+            expected,
+            "health column {x}"
+        );
+    }
+    // The 65% armor target rounds to column 103. Only rows 30 and 32 are lit.
+    for (x, expected) in [
+        (102, [false; 5]),
+        (103, [false, true, false, true, false]),
+        (104, [false; 5]),
+    ] {
+        assert_eq!(
+            [29, 30, 31, 32, 33].map(|y| bm.get(x, y)),
+            expected,
+            "armor column {x}"
+        );
+    }
+    let base = frame("50 shield 20");
+    for line in ["50 shield 20 regen 50 20", "50 shield 20 regen 30 10"] {
+        assert!(
+            frame(line) == base,
+            "a reached target changed the frame for {line}"
+        );
+    }
+}
+
+/// The regen-target marker in three mockup styles and the live meter layout.
+/// Health 50% regens to 80% and armor 20% regens to 65%. Guarded by G13MAP_REGEN_DUMP.
+#[cfg(test)]
+#[test]
+fn dump_regen_mockups() {
+    let Some(dir) = std::env::var_os("G13MAP_REGEN_DUMP") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    fn dump(dir: &std::path::Path, name: &str, bm: &Bitmap) {
+        let mut pbm = String::from("P1\n160 43\n");
+        for y in 0..43 {
+            for x in 0..160 {
+                pbm.push_str(if bm.get(x, y) { "1 " } else { "0 " });
+            }
+            pbm.push('\n');
+        }
+        std::fs::write(dir.join(format!("{name}.pbm")), pbm).unwrap();
+    }
+
+    let (h_pct, a_pct, h_target, a_target) = (50i32, 20i32, 80i32, 65i32);
+    // Same rounding the real bars() uses, so a marker sits where the fill would end.
+    let xf = |p: i32| BAR_X + (BAR_W * p + 50) / 100;
+    let (ht, at) = (xf(h_target), xf(a_target));
+    // The real health screen, rendered through the meter (heart, HP readout, both bars).
+    let render = |regen_health, regen_armor| {
+        Meter::default().frame(State::Health {
+            pct: h_pct as u32,
+            shield: a_pct as u32,
+            helmet: false,
+            extra: Extra {
+                regen_health,
+                regen_armor,
+                ..Extra::NONE
+            },
+        })
+    };
+
+    // A: ghost tick — a dotted vertical at the target on each bar (the line you'll reach).
+    let mut a = render(None, None);
+    for y in 35..=41 {
+        if y % 2 == 0 {
+            a.plot(ht, y);
+        }
+    }
+    for y in 29..=33 {
+        if y % 2 == 0 {
+            a.plot(at, y);
+        }
+    }
+    dump(&dir, "a", &a);
+
+    // B: fill-to stipple — a checkerboard from the current fill to the target (what regens back).
+    let mut b = render(None, None);
+    for x in xf(h_pct)..ht {
+        for y in 36..=40 {
+            if (x + y) % 2 == 0 {
+                b.plot(x, y);
+            }
+        }
+    }
+    for x in xf(a_pct)..at {
+        for y in 30..=32 {
+            if (x + y) % 2 == 0 {
+                b.plot(x, y);
+            }
+        }
+    }
+    dump(&dir, "b", &b);
+
+    // C: external caret — a small marker in the gap above each bar, bars left clean.
+    let mut c = render(None, None);
+    for (x, y) in [(ht - 1, 33), (ht, 33), (ht + 1, 33), (ht, 34)] {
+        c.plot(x, y);
+    }
+    for (x, y) in [(at - 1, 28), (at, 28), (at + 1, 28), (at, 29)] {
+        c.plot(x, y);
+    }
+    dump(&dir, "c", &c);
+    dump(
+        &dir,
+        "actual",
+        &render(Some(h_target as u32), Some(a_target as u32)),
+    );
 }
 
 /// Mockup-only: option B (the picked layout) in motion, as a numbered PBM sequence plus a

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! System-wide audio controls and selected-input peak history. No PCM is retained.
+mod capture;
 mod pulse;
 use crate::draw::Draw;
 use crate::lcd::{Bitmap, BYTES, W};
+pub(crate) use capture::{capture_status, CaptureMonitor, CaptureSample};
 use std::{
     fs,
     path::Path,
@@ -129,7 +131,8 @@ impl Sample {
 }
 const PERIOD: Duration = Duration::from_millis(40);
 //160samples at25Hz:6.4seconds. None is a gap, distinct from measured silence.
-struct History {
+#[derive(Clone)]
+pub(crate) struct History {
     values: [Option<f32>; W],
     next: usize,
 }
@@ -142,11 +145,11 @@ impl Default for History {
     }
 }
 impl History {
-    fn push(&mut self, peak: Option<f32>) {
+    pub(crate) fn push(&mut self, peak: Option<f32>) {
         self.values[self.next] = peak;
         self.next = (self.next + 1) % W;
     }
-    fn at(&self, x: usize) -> Option<f32> {
+    pub(crate) fn at(&self, x: usize) -> Option<f32> {
         self.values[(self.next + x) % W]
     }
 }
@@ -164,7 +167,7 @@ fn text(bm: &mut Bitmap, y: i32, s: &str) {
         .collect();
     crate::meter::text(bm, 0, y, &s, 1);
 }
-fn dbfs(peak: f32) -> f32 {
+pub(crate) fn dbfs(peak: f32) -> f32 {
     if peak > 0.001 {
         (20.0 * peak.min(1.0).log10()).max(-60.0)
     } else {

@@ -196,6 +196,12 @@ impl Volume {
 #[derive(Default)]
 struct State {
     microphone: Option<CString>,
+    capture_process: Option<u32>,
+    capture_pending: std::collections::VecDeque<(u32, u32, bool)>,
+    capture_checking: Option<(u32, bool)>,
+    capture_source: Option<u32>,
+    capture_ambiguous: bool,
+    capture_all_muted: bool,
     inputs: Vec<super::Input>,
     inputs_done: bool,
     inputs_failed: bool,
@@ -291,7 +297,7 @@ unsafe extern "C" fn server_info(c: Handle, info: *const ServerInfo, data: Handl
     }
 }
 unsafe extern "C" fn subscribed(_: Handle, event: u32, _: u32, data: Handle) {
-    if matches!(event & 15, 0 | 1 | 7) {
+    if matches!(event & 15, 0 | 1 | 3 | 7) {
         (*(data as *mut State)).dirty = true;
     }
 }
@@ -334,6 +340,23 @@ pub(super) struct Client {
 impl Client {
     pub fn connect(microphone: Option<&str>) -> Result<Self, String> {
         Self::connect_inner(microphone, Duration::from_secs(2), true)
+    }
+    /// The unique capture source of this process, including corked streams. Never
+    /// substitutes the desktop default if the process has no unambiguous source.
+    pub fn connect_capture(process: u32) -> Result<Self, String> {
+        let mut client = Self::connect_inner(None, Duration::from_millis(300), false)?;
+        client.state.capture_process = Some(process);
+        unsafe {
+            forget(pa_context_subscribe(
+                client.context,
+                0x8b,
+                None,
+                ptr::null_mut(),
+            ));
+        }
+        client.query();
+        client.wait_query()?;
+        Ok(client)
     }
     fn connect_inner(
         microphone: Option<&str>,
@@ -424,6 +447,21 @@ impl Client {
         self.refresh = Instant::now();
         unsafe {
             let data = self.data();
+            if self.state.capture_process.is_some() {
+                self.state.capture_pending.clear();
+                self.state.capture_checking = None;
+                self.state.capture_source = None;
+                self.state.capture_ambiguous = false;
+                self.state.capture_all_muted = true;
+                self.state.sink_done = true;
+                let op =
+                    pa_context_get_source_output_info_list(self.context, capture_outputs, data);
+                if op.is_null() {
+                    self.state.source_done = true;
+                }
+                forget(op);
+                return;
+            }
             let op = pa_context_get_server_info(self.context, server_info, data);
             if op.is_null() {
                 self.state.source_done = true;
@@ -433,7 +471,12 @@ impl Client {
         }
     }
     fn wait_query(&mut self) -> Result<(), String> {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let timeout = if self.state.capture_process.is_some() {
+            Duration::from_millis(300)
+        } else {
+            Duration::from_secs(2)
+        };
+        let deadline = Instant::now() + timeout;
         while !(self.state.source_done && self.state.sink_done) {
             self.iterate()?;
             if Instant::now() >= deadline {
@@ -445,7 +488,21 @@ impl Client {
         Ok(())
     }
     fn finish_query(&mut self) {
+        // Retire the old source's peaks before exposing the new device identity.
+        // A subscription can start another query immediately after this one.
+        if !self.stream.is_null()
+            && self.state.pending_source.as_ref().map(|d| d.name.as_str())
+                != Some(self.stream_source.as_str())
+        {
+            self.stop_stream();
+            self.stream_retry = Instant::now();
+        }
         self.state.source = self.state.pending_source.take();
+        if self.state.capture_process.is_some() && self.state.capture_all_muted {
+            if let Some(source) = &mut self.state.source {
+                source.muted = true;
+            }
+        }
         self.state.sink = self.state.pending_sink.take();
         self.state.querying = false;
     }
@@ -496,6 +553,15 @@ impl Client {
         })
     }
     pub fn peak(&self) -> Option<f32> {
+        // A capture-source query may finish during a batch of peak callbacks.
+        // Expose only levels still bound to the identified recording source.
+        if self.stream.is_null()
+            || (self.state.capture_process.is_some()
+                && self.state.source.as_ref().map(|d| d.name.as_str())
+                    != Some(self.stream_source.as_str()))
+        {
+            return None;
+        }
         self.state
             .peak
             .filter(|(_, stamp)| stamp.elapsed() < Duration::from_millis(500))
@@ -762,6 +828,119 @@ struct MusicOwnerInfo {
     driver: *const c_char,
     properties: Handle,
 }
+// Public pa_source_output_info prefix, verified against pulse/introspect.h.
+// Its proplist precedes corked/volume/mute, unlike pa_sink_input_info.
+#[repr(C)]
+struct SourceOutputInfo {
+    index: u32,
+    name: *const c_char,
+    owner: u32,
+    client: u32,
+    source: u32,
+    sample: SampleSpec,
+    map: ChannelMap,
+    buffer_usec: u64,
+    source_usec: u64,
+    resample: *const c_char,
+    driver: *const c_char,
+    properties: Handle,
+    corked: c_int,
+    volume: Volume,
+    mute: c_int,
+}
+#[link(name = "pulse")]
+unsafe extern "C" {
+    fn pa_context_get_source_output_info_list(
+        c: Handle,
+        cb: unsafe extern "C" fn(Handle, *const SourceOutputInfo, c_int, Handle),
+        data: Handle,
+    ) -> Handle;
+}
+fn capture_candidate(state: &mut State, source: u32, muted: bool) {
+    if state
+        .capture_source
+        .is_some_and(|previous| previous != source)
+    {
+        state.capture_ambiguous = true;
+    }
+    state.capture_source = Some(source);
+    state.capture_all_muted &= muted;
+}
+unsafe extern "C" fn capture_outputs(
+    c: Handle,
+    info: *const SourceOutputInfo,
+    eol: c_int,
+    data: Handle,
+) {
+    let state = &mut *(data as *mut State);
+    if eol != 0 {
+        if eol < 0 {
+            state.capture_ambiguous = true;
+        }
+        choose_capture(c, data);
+    } else if let Some(i) = info.as_ref() {
+        let pid = property(i.properties, c"application.process.id").and_then(|s| s.parse().ok());
+        if pid == state.capture_process {
+            capture_candidate(state, i.source, i.mute != 0);
+        } else if pid.is_none() && i.client != u32::MAX {
+            if state.capture_pending.len() >= 64 {
+                state.capture_ambiguous = true;
+            } else {
+                state
+                    .capture_pending
+                    .push_back((i.source, i.client, i.mute != 0));
+            }
+        }
+    }
+}
+unsafe fn choose_capture(c: Handle, data: Handle) {
+    let state = &mut *(data as *mut State);
+    if state.capture_ambiguous {
+        state.capture_pending.clear();
+        state.capture_checking = None;
+        state.source_done = true;
+        return;
+    }
+    while let Some((source, client, muted)) = state.capture_pending.pop_front() {
+        state.capture_checking = Some((source, muted));
+        let op = pa_context_get_client_info(c, client, capture_owner, data);
+        if !op.is_null() {
+            forget(op);
+            return;
+        }
+    }
+    state.capture_checking = None;
+    if !state.capture_ambiguous {
+        if let Some(source) = state.capture_source {
+            let op = pa_context_get_source_info_by_index(c, source, source_info, data);
+            if !op.is_null() {
+                forget(op);
+                return;
+            }
+        }
+    }
+    state.source_done = true;
+}
+unsafe extern "C" fn capture_owner(
+    c: Handle,
+    info: *const MusicOwnerInfo,
+    eol: c_int,
+    data: Handle,
+) {
+    let state = &mut *(data as *mut State);
+    if let Some(i) = info.as_ref() {
+        if property(i.properties, c"application.process.id").and_then(|s| s.parse::<u32>().ok())
+            == state.capture_process
+        {
+            if let Some((source, muted)) = state.capture_checking {
+                capture_candidate(state, source, muted);
+            }
+        }
+    }
+    if eol != 0 {
+        choose_capture(c, data);
+    }
+}
 #[derive(Clone, PartialEq, Eq)]
 struct MusicTarget {
     input: u32,
@@ -1018,6 +1197,214 @@ impl MusicClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires the isolated Mumble/null-audio fixture and G13_CAPTURE_TEST_PID"]
+    fn capture_source_mute_levels_moves_and_ambiguity() {
+        use std::{
+            fs,
+            process::{Child, Command, Stdio},
+        };
+        let server = std::env::var("PULSE_SERVER").expect("private PULSE_SERVER");
+        assert!(
+            server.starts_with("unix:/tmp/g13-mumble-"),
+            "use the isolated fixture only"
+        );
+        let pid: u32 = std::env::var("G13_CAPTURE_TEST_PID")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let sandbox = crate::test_support::Sandbox::new("capture-native");
+        std::env::set_var("PULSE_SERVER", server);
+        let run =
+            |args: &[&str]| assert!(Command::new("pactl").args(args).status().unwrap().success());
+        let outputs: serde_json::Value = serde_json::from_slice(
+            &Command::new("pactl")
+                .args(["-f", "json", "list", "source-outputs"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let output = outputs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| {
+                o["properties"]["application.process.id"].as_str() == Some(pid.to_string().as_str())
+            })
+            .unwrap()["index"]
+            .as_u64()
+            .unwrap()
+            .to_string();
+        struct Fixture {
+            output: String,
+            children: Vec<Child>,
+        }
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                for child in &mut self.children {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                let _ = Command::new("pactl")
+                    .args(["set-source-mute", "test_mic.monitor", "0"])
+                    .status();
+                let _ = Command::new("pactl")
+                    .args(["set-source-output-mute", &self.output, "0"])
+                    .status();
+                let _ = Command::new("pactl")
+                    .args(["move-source-output", &self.output, "test_mic.monitor"])
+                    .status();
+            }
+        }
+        let mut fixture = Fixture {
+            output,
+            children: vec![],
+        };
+        run(&["set-source-mute", "test_mic.monitor", "0"]);
+        run(&["move-source-output", &fixture.output, "test_mic.monitor"]);
+        let mut client = Client::connect_capture(pid).unwrap();
+        let monitor = crate::audio::CaptureMonitor::start();
+        let _ = monitor.sample(Some(pid));
+        assert_eq!(client.devices().0.unwrap().name, "test_mic.monitor");
+        assert!(
+            Client::connect_capture(u32::MAX - 1)
+                .unwrap()
+                .devices()
+                .0
+                .is_none(),
+            "missing process must not follow the default"
+        );
+        let wait_source = |client: &mut Client, name: &str, muted: bool| {
+            let start = Instant::now();
+            loop {
+                client.tick(true).unwrap();
+                if client
+                    .devices()
+                    .0
+                    .is_some_and(|d| d.name == name && d.muted == muted)
+                {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(3),
+                    "source/mute did not converge to {name}/{muted}"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let tone = sandbox.dir.join("tone.raw");
+        let mut data = Vec::with_capacity(48000 * 10 * 4);
+        for i in 0..48000 * 10 {
+            let sample = 0.125 * (i as f32 * std::f32::consts::TAU / 64.0).sin();
+            data.extend(sample.to_le_bytes());
+        }
+        fs::write(&tone, data).unwrap();
+        fixture.children.push(
+            Command::new("pacat")
+                .args([
+                    "--playback",
+                    "--device=test_mic",
+                    "--format=float32le",
+                    "--rate=48000",
+                    "--channels=1",
+                ])
+                .stdin(fs::File::open(tone).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let start = Instant::now();
+        loop {
+            client.tick(true).unwrap();
+            if client.peak().is_some_and(|p| (p - 0.125).abs() < 0.01) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "known -18dB tone did not reach capture-source peak stream"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let start = Instant::now();
+        loop {
+            let sample = monitor.sample(Some(pid));
+            if sample
+                .history
+                .at(159)
+                .is_some_and(|p| (p - 0.125).abs() < 0.01)
+            {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "capture worker did not retain known-level history"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        run(&["set-source-mute", "test_mic.monitor", "1"]);
+        wait_source(&mut client, "test_mic.monitor", true);
+        run(&["set-source-mute", "test_mic.monitor", "0"]);
+        wait_source(&mut client, "test_mic.monitor", false);
+        run(&["set-source-output-mute", &fixture.output, "1"]);
+        wait_source(&mut client, "test_mic.monitor", true);
+        run(&["set-source-output-mute", &fixture.output, "0"]);
+        wait_source(&mut client, "test_mic.monitor", false);
+        run(&["move-source-output", &fixture.output, "test_output.monitor"]);
+        wait_source(&mut client, "test_output.monitor", false);
+        let editor = crate::lcd::editor_lock().unwrap();
+        let start = Instant::now();
+        loop {
+            let sample = monitor.sample(Some(pid));
+            if sample.source.as_deref() == Some("test_output.monitor") {
+                assert!(
+                    (0..160).all(|x| sample.history.at(x).is_none_or(|p| p < 0.01)),
+                    "old source histogram survived the move"
+                );
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "capture worker stopped tracking while editor owned the display"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(editor);
+        assert!(
+            client.stream.is_null() || client.stream_source == "test_output.monitor",
+            "new source exposed with old stream {}",
+            client.stream_source
+        );
+        assert!(
+            client.peak().unwrap_or(0.0) < 0.01,
+            "old microphone peak survived a source move"
+        );
+        // A second stream with the same advertised process but a different source
+        // makes selection ambiguous; this must not fall back to the default.
+        fixture.children.push(
+            Command::new("pacat")
+                .args([
+                    "--record",
+                    "--device=test_mic.monitor",
+                    &format!("--property=application.process.id={pid}"),
+                ])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let start = Instant::now();
+        loop {
+            client.tick(true).unwrap();
+            if client.devices().0.is_none() {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "ambiguous capture did not become unavailable"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(client.peak().is_none());
+    }
     #[test]
     #[ignore = "requires a live audio server and opens its default microphone peak stream"]
     fn peak_stream_keeps_device_queries_responsive() {
