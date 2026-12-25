@@ -5,7 +5,7 @@ use crate::focus;
 use crate::modes;
 use crate::profile::UNBOUND;
 use crate::{daemon, load, profile_names};
-use egui::{Color32, RichText};
+use egui::RichText;
 use std::time::{Duration, Instant};
 
 /// The controller mapping the settings section edits, for a freshly loaded profile.
@@ -224,7 +224,7 @@ impl App {
             .weak(),
         );
         if !self.wins_err.is_empty() {
-            ui.colored_label(Color32::from_rgb(255, 120, 100), &self.wins_err);
+            ui.colored_label(ui.visuals().error_fg_color, &self.wins_err);
         }
         ui.add_space(6.0);
         let names = profile_names();

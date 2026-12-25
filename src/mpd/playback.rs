@@ -13,13 +13,25 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+mod small;
 mod title;
+#[cfg(test)]
+use title::Long;
+use title::Look;
 #[link(name = "mpdclient")]
 unsafe extern "C" {
     fn mpd_send_current_song(p: *mut c_void) -> bool;
 }
 fn value<'a>(p: &'a [(String, String)], key: &str) -> Option<&'a str> {
     p.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+/// The host of a stream's address, without the login or port that may be around it.
+fn host(address: &str) -> &str {
+    let authority = address.split('/').next().unwrap_or(address);
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    host.rsplit_once(':')
+        .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(host, |(host, _)| host)
 }
 fn number(p: &[(String, String)], key: &str) -> Option<f64> {
     value(p, key)?
@@ -34,7 +46,8 @@ fn clean(text: &str) -> String {
 struct Track {
     id: Option<u32>,
     uri: String,
-    identity: String,
+    song: String,
+    artist: String,
     playing: bool,
     paused: bool,
     elapsed: Option<f64>,
@@ -50,29 +63,33 @@ impl Track {
             return Err(Error::Offline);
         }
         let uri = value(song, "file").unwrap_or("").to_owned();
-        let identity = if uri.is_empty() {
-            "MPD: STOPPED".into()
+        let tag = |key| value(song, key).filter(|s| !s.is_empty()).map(clean);
+        let (name, artist) = if uri.is_empty() {
+            ("MPD: STOPPED".into(), Some(String::new()))
+        } else if let Some((_, address)) = uri.split_once("://") {
+            // A station sends its name, and the song (often "artist - song") as the title.
+            match (tag("Title"), tag("Name")) {
+                (Some(title), station) => (title, tag("Artist").or(station)),
+                (None, station) => (
+                    station.unwrap_or_else(|| clean(host(address))),
+                    tag("Artist"),
+                ),
+            }
         } else {
             let filename = uri.rsplit('/').next().unwrap_or(&uri);
-            let fallback = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
-            format!(
-                "{} - {}",
-                clean(
-                    value(song, "Artist")
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Unknown artist")
-                ),
-                clean(
-                    value(song, "Title")
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(fallback)
-                )
-            )
+            let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+            (tag("Title").unwrap_or_else(|| clean(stem)), tag("Artist"))
+        };
+        let nobody = if uri.contains("://") {
+            "Stream"
+        } else {
+            "Unknown artist"
         };
         Ok(Self {
             id,
             uri,
-            identity: identity.chars().take(256).collect(),
+            song: name,
+            artist: artist.unwrap_or_else(|| nobody.into()),
             playing: value(status, "state") == Some("play"),
             paused: value(status, "state") == Some("pause"),
             elapsed: number(status, "elapsed"),
@@ -81,6 +98,14 @@ impl Track {
                 .filter(|n| *n > 0.),
             ..Default::default()
         })
+    }
+    /// Artist and song in one text, for the one-row look.
+    fn identity(&self) -> String {
+        if self.artist.is_empty() {
+            return self.song.clone();
+        }
+        let both = format!("{} - {}", self.artist, self.song);
+        both.chars().take(256).collect()
     }
     fn history(&mut self, endpoint: &str, response: &Value) {
         // A previous song's snapshot, or another MPD endpoint, must not leak counts.
@@ -148,6 +173,17 @@ fn history_line(track: &Track) -> String {
         )
     }
 }
+/// The play count for the clock row: whole where it fits in `room` columns, else short,
+/// else nothing.
+fn plays(count: Option<u64>, room: i32) -> Option<String> {
+    let noun = if count == Some(1) { "PLAY" } else { "PLAYS" };
+    let whole = count.map_or("--".into(), |n| n.to_string());
+    let short = count.map_or("--".into(), compact);
+    [whole, short]
+        .into_iter()
+        .map(|n| format!("{n} {noun}"))
+        .find(|s| s.len() as i32 * 6 - 1 <= room)
+}
 #[derive(Clone, PartialEq)]
 struct Graph {
     values: [Option<f32>; W],
@@ -193,7 +229,8 @@ impl Graph {
 fn render(
     track: Result<&Track, Error>,
     graph: &Graph,
-    phase: usize,
+    look: Look,
+    age: Duration,
     title: &title::Rows,
 ) -> [u8; BYTES] {
     let mut bm = Bitmap::blank();
@@ -203,24 +240,32 @@ fn render(
             crate::meter::text(&mut bm, 0, 12, "WAITING FOR DAEMON", 1);
         }
         Ok(t) => {
-            title.paint(&mut bm, &t.identity, phase);
-            crate::meter::text(&mut bm, 0, 11, &history_line(t).to_ascii_uppercase(), 1);
+            title.paint(&mut bm, age);
             let elapsed = time(t.elapsed);
-            let remaining = format!(
-                "-{}",
-                time(t.elapsed.zip(t.duration).map(|(p, d)| (d - p).max(0.)))
-            );
+            let remaining = match t.elapsed.zip(t.duration) {
+                Some((p, d)) => format!("-{}", time(Some((d - p).max(0.)))),
+                None => time(None),
+            };
+            let right = (W as i32 - remaining.len() as i32 * 6 + 1).max(0);
             crate::meter::text(&mut bm, 0, 20, &elapsed, 1);
-            crate::meter::text(
-                &mut bm,
-                (W as i32 - remaining.len() as i32 * 6 + 1).max(0),
-                20,
-                &remaining,
-                1,
-            );
+            crate::meter::text(&mut bm, right, 20, &remaining, 1);
+            let mut pause = 77;
+            if look.one_row {
+                crate::meter::text(&mut bm, 0, 11, &history_line(t).to_ascii_uppercase(), 1);
+            } else {
+                // Centred between clocks of any length, with room kept for the pause sign
+                // on its left, so neither pausing nor the clock moves it.
+                let left = elapsed.len() as i32 * 6 - 1;
+                let half = (80 - (left + 2 + 10)).min(right - 2 - 80);
+                if let Some(plays) = plays(t.count, half * 2) {
+                    let start = 80 - (plays.len() as i32 * 6 - 1) / 2;
+                    crate::meter::text(&mut bm, start, 20, &plays, 1);
+                    pause = start - 10;
+                }
+            }
             if t.paused {
-                bm.fill(77, 21, 2, 5, true);
-                bm.fill(81, 21, 2, 5, true);
+                bm.fill(pause, 21, 2, 5, true);
+                bm.fill(pause + 4, 21, 2, 5, true);
             }
             let fill = t
                 .elapsed
@@ -234,6 +279,14 @@ fn render(
         }
     }
     bm.0.try_into().unwrap()
+}
+/// The rows the look wants set.
+fn request(title: &title::Rows, track: &Track, look: Look) {
+    if look.one_row {
+        title.request(&[&track.identity()], look);
+    } else {
+        title.request(&[&track.song, &track.artist], look);
+    }
 }
 fn local(endpoint: &str) -> bool {
     endpoint.starts_with("unix:")
@@ -285,6 +338,7 @@ fn run(rx: Receiver<Message>) {
     let mut daemon_pid = None;
     let mut track: Result<Track, Error> = Err(Error::Offline);
     let mut song = Vec::new();
+    let mut look = Look::load();
     let mut visible = true;
     let start = Instant::now();
     let mut due = start;
@@ -344,6 +398,7 @@ fn run(rx: Receiver<Message>) {
                 if now >= history_due || track.as_ref().ok().is_none_or(|t| t.uri != next.uri) {
                     history(&mut next, &endpoint);
                     history_due = Instant::now() + Duration::from_secs(1);
+                    look = Look::load(); // an edit shows within the second
                 }
                 Ok(next)
             })();
@@ -360,7 +415,7 @@ fn run(rx: Receiver<Message>) {
                     Duration::from_secs(2)
                 };
             if let Ok(t) = &track {
-                title.request(&t.identity);
+                request(&title, t, look);
             }
             peaks.enable_process(
                 local(&endpoint) && track.as_ref().is_ok_and(|t| t.playing || t.paused),
@@ -382,7 +437,8 @@ fn run(rx: Receiver<Message>) {
         let frame = render(
             track.as_ref().map_err(|e| *e),
             &graph,
-            (start.elapsed().as_millis() / 50) as usize,
+            look,
+            title.age(),
             &title,
         );
         if (shown != Some(frame) || last_refresh.elapsed() >= Duration::from_secs(2))
@@ -409,7 +465,8 @@ pub(super) fn preview(file: &str) -> Result<String, String> {
     let mut track = Track::metadata(&status, &song).map_err(|e| e.label().to_owned())?;
     history(&mut track, &g13pad_music::daemon_endpoint()?);
     let title = title::Rows::start();
-    title.request(&track.identity);
+    let look = Look::load();
+    request(&title, &track, look);
     let peaks = MusicPeaks::start();
     peaks.enable_process(
         track.playing && local(&g13pad_music::daemon_endpoint()?),
@@ -420,60 +477,285 @@ pub(super) fn preview(file: &str) -> Result<String, String> {
         thread::sleep(Duration::from_millis(40));
         graph.push(track.playing, peaks.sample());
     }
-    std::fs::write(file, render(Ok(&track), &graph, 0, &title)).map_err(|e| e.to_string())?;
+    std::fs::write(
+        file,
+        render(Ok(&track), &graph, look, Duration::ZERO, &title),
+    )
+    .map_err(|e| e.to_string())?;
     Ok(format!("wrote MPD playback LCD preview to {file}"))
 }
 #[cfg(test)]
 mod tests {
 
+    type Tags = &'static [(&'static str, &'static str)];
+    /// The review sheet's tracks as MPD describes them: name, tags, plays.
+    const CASES: [(&str, Tags, Option<u64>); 9] = [
+        (
+            "tagged",
+            &[
+                ("file", "a/1.flac"),
+                ("Artist", "Donna Burke"),
+                ("Title", "Sins of the Father"),
+            ],
+            Some(23),
+        ),
+        (
+            "no-artist",
+            &[("file", "a/1.flac"), ("Title", "Sins of the Father")],
+            Some(1),
+        ),
+        (
+            "no-title",
+            &[
+                ("file", "Donna Burke/02 Sins of the Father.flac"),
+                ("Artist", "Donna Burke"),
+            ],
+            Some(0),
+        ),
+        ("untagged", &[("file", "rips/tape 4 side B.wav")], Some(0)),
+        (
+            "stream",
+            &[
+                ("file", "http://user:pw@radio.example.org:8000/live.ogg?k=1"),
+                ("Name", "Example Radio"),
+                ("Title", "Nina Simone - Sinnerman"),
+            ],
+            None,
+        ),
+        (
+            "long",
+            &[
+                ("file", "a/1.flac"),
+                (
+                    "Artist",
+                    "Godspeed You! Black Emperor with the Silver Mt. Zion Memorial Orchestra",
+                ),
+                (
+                    "Title",
+                    "Like Antennas to Heaven: Moya Sings Baby-O, Edgy Swing Set Acid",
+                ),
+            ],
+            Some(1234),
+        ),
+        (
+            "latin",
+            &[
+                ("file", "a/1.flac"),
+                ("Artist", "Sigur Rós & Björk"),
+                ("Title", "Ágætis byrjun – “Svefn-g-englar”"),
+            ],
+            Some(7),
+        ),
+        (
+            "japanese",
+            &[
+                ("file", "a/1.flac"),
+                ("Artist", "流線形 & 一十三十一"),
+                ("Title", "エデンの惑星"),
+            ],
+            Some(23),
+        ),
+        (
+            "missing",
+            &[
+                ("file", "a/1.flac"),
+                ("Artist", "Ptah 𓀀𓁐"),
+                ("Title", "Hymn \u{e123} to Ra"),
+            ],
+            Some(2),
+        ),
+    ];
+    fn case(name: &str) -> Track {
+        let (_, tags, count) = CASES.iter().find(|c| c.0 == name).unwrap();
+        let own = |(k, v): &(&str, &str)| (k.to_string(), v.to_string());
+        let mut song: Vec<_> = tags.iter().map(own).collect();
+        song.push(own(&("Id", "3")));
+        let mut status = vec![
+            own(&("songid", "3")),
+            own(&("state", "play")),
+            own(&("elapsed", "46")),
+        ];
+        if name != "stream" {
+            status.push(own(&("duration", "184")));
+        }
+        Track {
+            count: *count,
+            last: count.filter(|n| *n > 0).map(|_| 1_789_905_600),
+            ..Track::metadata(&status, &song).unwrap()
+        }
+    }
+    /// The frame of `t` once its rows have been up for `ms`.
+    fn frame(t: &Track, look: Look, ms: u64, graph: &Graph) -> Bitmap {
+        let title = title::Rows::start();
+        request(&title, t, look);
+        title.wait();
+        let bytes = render(Ok(t), graph, look, Duration::from_millis(ms), &title);
+        Bitmap::from_lpbm(&bytes).unwrap()
+    }
+
     #[test]
-    #[ignore = "writes synthetic MPD screen examples to G13MAP_MPD_DUMP (no live audio/MPD)"]
+    #[ignore = "writes the review sheet's frames to G13MAP_MPD_DUMP (no live audio/MPD)"]
     fn dump_now_playing_frames() {
         let dir = std::env::var("G13MAP_MPD_DUMP").unwrap();
         std::fs::create_dir_all(&dir).unwrap();
-        for (name, identity, count, paused, phase) in [
-            ("regular", "Artist - Title", 23, false, 0),
-            ("singular", "Artist - Title", 1, true, 0),
-            ("new", "Unknown artist - new track", 0, false, 0),
-            (
-                "japanese",
-                "流線形 & 一十三十一 - エデンの惑星",
-                23,
-                false,
-                0,
-            ),
-            ("long", "Donna Burke - Sins of The Father", 1000, false, 110),
+        let mut graph = Graph::default();
+        for x in 0..160 {
+            graph.push(true, Some((((x as f32) * 0.08).sin() * 0.45 + 0.5).powi(4)));
+        }
+        let save = |name: String, bm: Bitmap| {
+            std::fs::write(format!("{dir}/{name}.lpbm"), &bm.0).unwrap();
+        };
+        for (name, ..) in CASES {
+            let t = case(name);
+            for ms in [0, 4000, 8000] {
+                save(
+                    format!("{name}-{ms}"),
+                    frame(&t, Look::default(), ms, &graph),
+                );
+                let old = Look::parse("rows one\ntitle scroll");
+                save(format!("one-{name}-{ms}"), frame(&t, old, ms, &graph));
+            }
+        }
+        let t = Track {
+            paused: true,
+            playing: false,
+            ..case("tagged")
+        };
+        save("paused-0".into(), frame(&t, Look::default(), 0, &graph));
+    }
+
+    #[test]
+    fn every_track_has_a_song_and_somebody_to_name() {
+        for (name, song, artist) in [
+            ("tagged", "Sins of the Father", "Donna Burke"),
+            ("no-artist", "Sins of the Father", "Unknown artist"),
+            ("no-title", "02 Sins of the Father", "Donna Burke"),
+            ("untagged", "tape 4 side B", "Unknown artist"),
+            ("stream", "Nina Simone - Sinnerman", "Example Radio"),
         ] {
-            let t = Track {
-                identity: identity.into(),
-                count: Some(count),
-                last: (count != 0).then_some(1_789_905_600),
-                elapsed: Some(46.),
-                duration: Some(184.),
-                paused,
-                playing: !paused,
-                ..Default::default()
-            };
-            let title = title::Rows::start();
-            title.request(identity);
-            for _ in 0..200 {
-                if title.ready() {
-                    break;
+            let t = case(name);
+            assert_eq!(
+                (t.song.as_str(), t.artist.as_str()),
+                (song, artist),
+                "{name}"
+            );
+        }
+        let bare = |file: &str, tags: &[(&str, &str)]| {
+            let mut song = vec![("file".to_string(), file.to_string())];
+            song.extend(tags.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+            let t = Track::metadata(&[], &song).unwrap();
+            (t.song, t.artist)
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        // A stream before its first title, and one that never says anything: no login shown.
+        let url = "http://user:secret@radio.example.org:8000/live.ogg?key=1";
+        assert_eq!(
+            bare(url, &[("Name", "Example Radio")]),
+            pair("Example Radio", "Stream")
+        );
+        assert_eq!(bare(url, &[]), pair("radio.example.org", "Stream"));
+        assert_eq!(bare("http://[::1]:8000/", &[]), pair("[::1]", "Stream"));
+        assert_eq!(
+            bare("a/b.flac", &[("Title", ""), ("Artist", "")]),
+            pair("b", "Unknown artist")
+        );
+        assert_eq!(bare("", &[]), pair("MPD: STOPPED", ""));
+    }
+
+    #[test]
+    fn plays_stand_beside_the_clocks_without_touching_them() {
+        // Six columns a character, less the last gap: "23 PLAYS" is 47, "1234 PLAYS" 59.
+        assert_eq!(plays(Some(0), 60).as_deref(), Some("0 PLAYS"));
+        assert_eq!(plays(Some(1), 60).as_deref(), Some("1 PLAY"));
+        assert_eq!(plays(None, 60).as_deref(), Some("-- PLAYS"));
+        assert_eq!(plays(Some(23), 47).as_deref(), Some("23 PLAYS"));
+        assert_eq!(plays(Some(23), 46), None);
+        assert_eq!(plays(Some(1234), 59).as_deref(), Some("1234 PLAYS"));
+        // Too long whole (13 characters, 77 columns), short enough as 1.2M.
+        assert_eq!(plays(Some(1_234_567), 60).as_deref(), Some("1.2M PLAYS"));
+    }
+
+    #[test]
+    fn two_rows_are_the_song_the_artist_and_the_clocks() {
+        let graph = Graph::default();
+        let mut t = case("tagged");
+        let bm = frame(&t, Look::default(), 0, &graph);
+        // Each part drawn by itself where the sheet had it: rows 0, 10 and 20.
+        let mut expected = Bitmap::blank();
+        let still = Duration::ZERO;
+        small::strip("Sins of the Father").draw(&mut expected, 0, Long::Pages, still);
+        small::strip("Donna Burke").draw(&mut expected, 10, Long::Pages, still);
+        crate::meter::text(&mut expected, 0, 20, "0:46", 1);
+        // 47 columns centred on 80 start at 57; "-2:18" is 29 wide and ends at the edge.
+        crate::meter::text(&mut expected, 57, 20, "23 PLAYS", 1);
+        crate::meter::text(&mut expected, 131, 20, "-2:18", 1);
+        let differs = |a: &Bitmap, b: &Bitmap| -> Vec<(usize, usize)> {
+            (0..27)
+                .flat_map(|y| (0..W).map(move |x| (x, y)))
+                .filter(|&(x, y)| a.get(x, y) != b.get(x, y))
+                .collect()
+        };
+        assert_eq!(differs(&bm, &expected), []);
+        // Pausing adds the sign ten columns before the plays and moves nothing.
+        t.paused = true;
+        let sign: Vec<_> = (21..26)
+            .flat_map(|y| [47, 48, 51, 52].map(|x| (x, y)))
+            .collect();
+        assert_eq!(differs(&frame(&t, Look::default(), 0, &graph), &bm), sign);
+        // An hour in, "1:23:45" ends at 41 and "-1:23:45" starts at 113. 999 plays (53
+        // columns) fit between; 1234 (59) do not, and are left out, not run into a clock.
+        t.paused = false;
+        t.elapsed = Some(5025.);
+        t.duration = Some(10_050.);
+        for (count, drawn) in [(999, true), (1234, false)] {
+            t.count = Some(count);
+            let bm = frame(&t, Look::default(), 0, &graph);
+            let mut clocks = Bitmap::blank();
+            crate::meter::text(&mut clocks, 0, 20, "1:23:45", 1);
+            crate::meter::text(&mut clocks, 113, 20, "-1:23:45", 1);
+            let extra = (20..27).any(|y| (0..W).any(|x| bm.get(x, y) != clocks.get(x, y)));
+            assert_eq!(extra, drawn, "{count} plays");
+        }
+    }
+
+    #[test]
+    fn each_long_row_turns_its_own_pages() {
+        let graph = Graph::default();
+        let t = case("long");
+        let texts = [
+            (
+                0,
+                [
+                    "Like Antennas to Heaven: Moya",
+                    "Sings Baby-O, Edgy Swing Set",
+                    "Acid",
+                ],
+            ),
+            (
+                10,
+                [
+                    "Godspeed You! Black Emperor",
+                    "with the Silver Mt. Zion",
+                    "Memorial Orchestra",
+                ],
+            ),
+        ];
+        for page in 0..3 {
+            let bm = frame(&t, Look::default(), page as u64 * 4000, &graph);
+            for (top, pages) in texts {
+                let mut expected = Bitmap::blank();
+                let strip = small::strip(pages[page]);
+                assert!(strip.width <= W, "{}", pages[page]);
+                strip.draw(&mut expected, top, Long::Pages, Duration::ZERO);
+                for (x, y) in (top..top + 8).flat_map(|y| (0..W).map(move |x| (x, y))) {
+                    assert_eq!(
+                        bm.get(x, y),
+                        expected.get(x, y),
+                        "{} at {x},{y}",
+                        pages[page]
+                    );
                 }
-                thread::sleep(Duration::from_millis(10));
             }
-            assert!(title.ready(), "headless row helper failed for {name}");
-            let mut graph = Graph::default();
-            for x in 0..160 {
-                let p = (((x as f32) * 0.08).sin() * 0.45 + 0.5).powi(4);
-                graph.push(true, Some(p));
-            }
-            let bytes = render(Ok(&t), &graph, phase, &title);
-            std::fs::write(format!("{dir}/{name}.lpbm"), bytes).unwrap();
-            let bmp = Bitmap::from_lpbm(&bytes).unwrap();
-            let mut pgm = b"P5\n160 43\n255\n".to_vec();
-            pgm.extend_from_slice(&bmp.gray());
-            std::fs::write(format!("{dir}/{name}.pgm"), pgm).unwrap();
         }
     }
 
@@ -539,7 +821,7 @@ mod tests {
             ("Title".into(), "Title".into()),
         ];
         let t = Track::metadata(&status, &song).unwrap();
-        assert_eq!(t.identity, "Artist - Title");
+        assert_eq!(t.identity(), "Artist - Title");
         assert!(t.paused && !t.playing);
         assert_eq!(time(t.elapsed), "0:46");
         assert_eq!(time(t.elapsed.zip(t.duration).map(|(p, d)| d - p)), "2:17");

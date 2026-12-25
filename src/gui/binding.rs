@@ -4,7 +4,7 @@ use super::{App, Mode};
 use crate::keys::{self, action_label, KEYS};
 use crate::modes;
 use crate::profile::MODIFIERS;
-use egui::{Color32, Key, RichText};
+use egui::{Key, RichText};
 use std::sync::mpsc;
 
 impl App {
@@ -35,20 +35,24 @@ impl App {
         // Fixed two lines whatever the action's length, so the controls below never move.
         match self.profile.binds.get(key) {
             Some(a) => {
-                ui.add(
-                    egui::Label::new(RichText::new(action_label(a, &self.layout)).strong())
-                        .truncate(),
-                );
+                let shown = RichText::new(action_label(a, &self.layout))
+                    .font(super::theme::medium(17.0))
+                    .color(self.look.light.line);
+                ui.add(egui::Label::new(shown).truncate());
                 ui.add(egui::Label::new(RichText::new(a).monospace().small()).truncate());
             }
             None => {
-                ui.label(RichText::new("does nothing yet").italics());
+                ui.label(
+                    RichText::new("does nothing yet")
+                        .font(super::theme::medium(17.0))
+                        .color(self.look.theme.quiet),
+                );
                 ui.label(RichText::new(" ").small());
             }
         }
         if self.analog && key.starts_with("STICK_") {
             ui.colored_label(
-                Color32::from_rgb(230, 170, 60),
+                ui.visuals().warn_fg_color,
                 "The stick is a game controller in this profile, so its direction keys are not \
                  used. Set the stick to four keys (click the stick, or below the board) to use \
                  them.",
@@ -175,7 +179,7 @@ impl App {
                 ui.label(RichText::new(at.display().to_string()).weak().small());
             }
             Err(e) if !self.run_text.trim().is_empty() => {
-                ui.colored_label(Color32::from_rgb(230, 170, 60), e);
+                ui.colored_label(ui.visuals().warn_fg_color, e);
             }
             Err(_) => {}
         }

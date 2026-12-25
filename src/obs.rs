@@ -1105,6 +1105,8 @@ impl Panel {
             .weak(),
         );
         ui.add_space(6.0);
+        // The rest of a row takes 340; the sliders give way in a narrow pane.
+        ui.spacing_mut().slider_width = (ui.available_width() - 340.0).clamp(40.0, 100.0);
         egui::Grid::new("obs-grid")
             .num_columns(3)
             .spacing([12.0, 8.0])

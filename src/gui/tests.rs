@@ -299,3 +299,69 @@ fn every_captured_name_is_bindable() {
     }
     assert!(crate::profile::CONTROLS.contains(&"G22"));
 }
+
+/// Every view beside the pad stays inside its pane at the smallest window size: a row that
+/// does not wrap or shrink pushes its last controls under the right-hand pane.
+#[test]
+fn no_view_outgrows_its_pane_in_the_smallest_window() {
+    use super::View;
+    let sandbox = crate::test_support::Sandbox::new("editor-narrow");
+    let _pipe = crate::test_support::PanelPipe::new();
+    crate::save("one", &Profile::default()).unwrap();
+    crate::set_active("one").unwrap();
+    let picture = sandbox
+        .dir
+        .join("a picture with rather a long file name.png");
+    image::GrayImage::new(300, 200).save(&picture).unwrap();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(super::theme::fonts(""));
+    let mut app = App::new("one".into()).unwrap();
+    app.look.follow(&ctx, [0, 0, 255]);
+    app.lcd_pick(&ctx, picture);
+    assert!(!app.status_err, "{}", app.status);
+    app.lcd_text = "Hello".into();
+    app.text_preview_dirty = true;
+    // 760 less the right-hand pane and the margins; and what is over at the opening size.
+    for width in [404.0, 644.0] {
+        for view in [
+            View::Picture,
+            View::Text,
+            View::Animations,
+            View::Obs,
+            View::Windows,
+        ] {
+            app.view = view;
+            // Twice: egui learns a grid's columns in one frame and uses them in the next.
+            for frame in 0..2 {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0));
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut used = 0.0;
+                let mut out = ctx.run_ui(input, |ui| {
+                    let pane =
+                        egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(width, 560.0));
+                    used = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(pane), |ui| {
+                            match view {
+                                View::Picture => app.picture_view(ui),
+                                View::Text => app.text_view(ui),
+                                View::Animations => app.animations_view(ui),
+                                View::Obs => app.obs.contents(ui),
+                                _ => app.windows_view(ui),
+                            }
+                            ui.min_rect().width()
+                        })
+                        .inner;
+                });
+                out.textures_delta.clear();
+                assert!(
+                    frame == 0 || used <= width + 0.5,
+                    "{:?} is {used} wide in a pane of {width}",
+                    view.title()
+                );
+            }
+        }
+    }
+}

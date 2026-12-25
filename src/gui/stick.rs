@@ -59,7 +59,7 @@ impl App {
     }
     /// Under the board: the stick's mode, in one line.
     pub(super) fn stick_row(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             self.stick_choice(ui);
         });
     }

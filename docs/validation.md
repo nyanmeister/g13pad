@@ -1,5 +1,42 @@
 # Validation record
 
+## 0.3.17 — the editor lit by the pad; the agent screen follows the session you drive; song and artist rows — 2026-12-24
+
+- Two branches, built and tested together for the first time in this release: the editor's
+  theme and the agent and music screens. Nothing broke in the combination. Rust workspace:
+  340 passed, 25 ignored; ctest 57/57 with every feature set the package builds;
+  `check-agent-hooks.sh` and `check-board-gui.sh` pass; format and ShellCheck clean, Clippy
+  with warnings and no errors.
+- The Rust library suite and ctest were also run as a machine without this one's fonts,
+  configuration or installed g13pad would run them, with DejaVu as the only fonts. That found
+  a bug in the music screen: without Roboto Mono, a title that needs the font helper came out
+  as question marks from end to end. egui's `has_glyph` answers no for every character of the
+  font that supplies its replacement box; the helper now asks the fonts themselves.
+- Of the 25 ignored tests, four cover code this release changes and were run, all passing: the
+  three mutation fuzzers of the main crate (parsers, animation records, image and text
+  rasteriser) and the now-playing frame export. The other 21 read live game memory, a live
+  audio server or the Dolphin log, export frames of screens that did not change, or measure
+  speed; not run.
+- Editor: one look, black, lit by the active profile's backlight through the `glass` table.
+  Every view was looked at from 760x700 to 2400x1400 on a private display, with six
+  backlights and with the light off. Measured there it costs 0.1 points of one core more
+  than 0.3.16 while idle, and nothing in it animates. A new test measures that no view runs
+  under the right-hand pane, and fails with the old picture, text and OBS views.
+- Agent screen: a recorded Claude Code 2.1.356 session is replayed through the feeder as a
+  test. A question stays QUESTION when the permission notice follows it; a subagent's tools
+  and a Codex thread that Claude Code opened no longer paint the screen; background shells
+  are counted and leave the count when they exit. Failed tools and interrupted turns were
+  seen in a live session; the `StopFailure` entry rests on Claude Code's documentation.
+  Upgrading does not add the three new hook entries: see
+  [the agent screen's guide](agent-display.md#claude-code).
+- Music screen: song and artist on rows of their own, plays between the clocks. The previous
+  layout is kept behind two lines in the `mpd` config file. Checked with a real watcher over
+  a private MPD and by looking at the exported frames.
+- Not verified before the package: how the yellow QUESTION and the two music rows read on
+  the glass, the editor on a real desktop, on Wayland or at a display scale other than 1,
+  and the shell and agent counts over a normal day of sessions.
+- Releases 0.3.11 to 0.3.16 have no entry in this file.
+
 ## 0.3.10 — panel applet: the profile name alone, and a switch to hide it — 2026-10-27
 
 - Package built from the committed tree (`d33ad37`) under `/tmp/g13-package-0.3.10`

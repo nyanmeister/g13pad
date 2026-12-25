@@ -187,7 +187,7 @@ impl Adjust {
 
     fn contents(&mut self, ui: &mut egui::Ui) {
         let (sw, sh) = (self.src.w, self.src.h);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(&self.name).strong());
             let size = if self.src.animated() {
                 format!(
@@ -254,10 +254,12 @@ impl Adjust {
         let view_h = (avail.y - 205.0).max(120.0);
         self.selector(ui, Vec2::new(avail.x, view_h));
         ui.add_space(6.0);
+        // The settings beside the panel's picture take 250; it has what is left of the row.
+        let shown = (avail.x - 250.0).clamp(120.0, 480.0);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new("On the panel").weak());
-                ui.image((self.tex.id(), Vec2::new(480.0, 129.0)));
+                ui.image((self.tex.id(), Vec2::new(shown, shown * 43.0 / 160.0)));
             });
             ui.add_space(12.0);
             ui.vertical(|ui| {

@@ -3,7 +3,8 @@
 use crate::draw::Draw;
 use crate::lcd::{self, Animation, Bitmap, H, W};
 use crate::text_options::{Align, Options};
-use egui::{Color32, FontData, FontFamily, FontId};
+use egui::{epaint::FontsView, Color32, FontData, FontFamily, FontId};
+use read_fonts::TableProvider;
 use std::{fs, time::Duration};
 
 #[cfg(test)]
@@ -12,24 +13,27 @@ pub fn render(text: &str) -> Result<Animation, String> {
 }
 
 pub fn render_with(text: &str, options: &Options) -> Result<Animation, String> {
-    let strip = raster(text, options, H, 128)?;
+    let (strip, _) = raster(text, options, H, 128, false)?;
     Ok(scroll_with(&strip, options))
 }
-/// Bounded headless title strip. MPR1, little-endian width/height, then row-major
-/// one-bit pixels. No GUI session, generated animation or persistent font atlas.
+/// Bounded headless title strip. MPR2, little-endian width/height, row-major one-bit
+/// pixels, then a pair of columns for each character, its first and past its last. An
+/// empty pair is a place to break the line. A character no font here can draw is a
+/// question mark, never the font's empty box, and is named on stderr. No GUI session,
+/// generated animation or persistent font atlas.
 pub fn lcd_row(text: &str) -> Result<Vec<u8>, String> {
     let options = Options {
         size: 10.,
         align: Align::Left,
         ..Options::default()
     };
-    let strip = raster(text, &options, 10, 256)?;
+    let (strip, glyphs) = raster(text, &options, 10, 256, true)?;
     let (width, height) = (strip.width() as usize, strip.height() as usize);
     if width == 0 || width > 2560 || height == 0 || height > 10 {
         return Err("LCD title exceeds raster bounds".into());
     }
     let mut out = Vec::with_capacity(10 + (width * height).div_ceil(8));
-    out.extend_from_slice(b"MPR1");
+    out.extend_from_slice(b"MPR2");
     out.extend_from_slice(&(width as u32).to_le_bytes());
     out.extend_from_slice(&(height as u16).to_le_bytes());
     out.resize(10 + (width * height).div_ceil(8), 0);
@@ -41,19 +45,59 @@ pub fn lcd_row(text: &str) -> Result<Vec<u8>, String> {
             }
         }
     }
+    for (start, end) in glyphs {
+        out.extend_from_slice(&start.to_le_bytes());
+        out.extend_from_slice(&end.to_le_bytes());
+    }
     Ok(out)
+}
+/// Chinese and Japanese run on without spaces, and a line may break beside any character.
+fn breaks_anywhere(c: char) -> bool {
+    matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}' | '\u{20000}'..='\u{3ffff}')
+}
+/// `text` with a question mark for each character no font can draw.
+fn question_marks(fonts: &mut FontsView<'_>, text: &str, size: f32) -> String {
+    let font = FontId::monospace(size);
+    let defs = fonts.definitions().clone(); // the fonts' bytes are shared, not copied
+    let in_a_font = |c: char| {
+        let names = defs.families.get(&font.family).into_iter().flatten();
+        names.filter_map(|name| defs.font_data.get(name)).any(|d| {
+            read_fonts::FontRef::from_index(&d.font, d.index)
+                .and_then(|f| f.cmap())
+                .is_ok_and(|map| map.map_codepoint(c).is_some_and(|id| id.to_u32() != 0))
+        })
+    };
+    let mut set = |c: char| {
+        // `has_glyph` also says no to every character of the font that supplies egui's box,
+        // which is the whole Latin alphabet where the bundled font comes first. egui draws
+        // nothing for the zero-width characters listed, so they are not missing.
+        if c.is_whitespace()
+            || fonts.has_glyph(&font, c)
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            || in_a_font(c)
+        {
+            return c;
+        }
+        eprintln!(
+            "LCD title: no installed font has U+{:04X}, shown as ?",
+            c as u32
+        );
+        '?'
+    };
+    text.chars().map(&mut set).collect()
 }
 fn raster(
     text: &str,
     options: &Options,
     max_height: usize,
     max_chars: usize,
-) -> Result<image::GrayImage, String> {
+    mark_missing: bool,
+) -> Result<(image::GrayImage, Vec<(u16, u16)>), String> {
     options.validate()?;
     if text.len() > 4096 || text.chars().count() > max_chars {
         return Err(format!("LCD text is limited to {max_chars} characters"));
     }
-    let text = text
+    let mut text = text
         .lines()
         .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect::<Vec<_>>()
@@ -99,6 +143,9 @@ fn raster(
     ctx.set_fonts(defs);
     ctx.begin_pass(Default::default());
     let (galley, atlas) = ctx.fonts_mut(|fonts| {
+        if mark_missing {
+            text = question_marks(fonts, &text, options.size);
+        }
         let mut job = egui::text::LayoutJob::simple(
             text,
             FontId::monospace(options.size),
@@ -127,10 +174,17 @@ fn raster(
     let width = bounds.width().ceil() as u32;
     let height = bounds.height().ceil() as u32;
     let mut strip = image::GrayImage::new(width, height);
+    let mut glyphs = Vec::new();
     for row in &galley.rows {
         for glyph in &row.glyphs {
             let uv = glyph.uv_rect;
             let pos = row.pos + glyph.pos.to_vec2() + uv.offset - bounds.min.to_vec2();
+            let start = (pos.x.round().max(0.) as u32).min(width);
+            let end = (start + u32::from(uv.max[0] - uv.min[0])).min(width);
+            let anywhere = breaks_anywhere(glyph.chr);
+            glyphs.extend(anywhere.then_some((start, start)));
+            glyphs.push((start, end));
+            glyphs.extend(anywhere.then_some((end, end)));
             for sy in uv.min[1]..uv.max[1] {
                 for sx in uv.min[0]..uv.max[0] {
                     let x = pos.x.round() as i32 + i32::from(sx - uv.min[0]);
@@ -145,14 +199,25 @@ fn raster(
         }
     }
     if height > max_height as u32 {
+        let scaled = (width * max_height as u32 / height).max(1);
+        for (start, end) in &mut glyphs {
+            let empty = start == end; // and has to stay so
+            *start = *start * scaled / width;
+            *end = if empty {
+                *start
+            } else {
+                (*end * scaled).div_ceil(width)
+            };
+        }
         strip = image::imageops::resize(
             &strip,
-            (width * max_height as u32 / height).max(1),
+            scaled,
             max_height as u32,
             image::imageops::FilterType::Triangle,
         );
     }
-    Ok(strip)
+    let columns = |(start, end): (u32, u32)| (start.min(65535) as u16, end.min(65535) as u16);
+    Ok((strip, glyphs.into_iter().map(columns).collect()))
 }
 
 /// Short text is centred. Longer text wraps with a half-panel gap, two pixels per 50 ms.
@@ -242,13 +307,36 @@ pub fn keep_with(text: &str, name: Option<&str>, options: &Options) -> Result<St
 mod tests {
 
     #[test]
+    fn only_a_character_no_font_has_becomes_a_question_mark() {
+        // The bundled fonts alone, as on a machine without the preferred ones.
+        let ctx = egui::Context::default();
+        ctx.begin_pass(Default::default());
+        let marked = |text: &str| ctx.fonts_mut(|fonts| question_marks(fonts, text, 10.));
+        assert_eq!(
+            marked("Title \u{2190} \u{e9}\u{200b}"),
+            "Title \u{2190} \u{e9}\u{200b}"
+        );
+        assert_eq!(marked("a\u{10fffe}\u{65e5}b"), "a??b");
+    }
+
+    #[test]
     fn lcd_row_preserves_case_and_unicode_glyphs() {
         let row = lcd_row("Artist - Title").unwrap();
-        assert_eq!(&row[..4], b"MPR1");
+        assert_eq!(&row[..4], b"MPR2");
         let width = u32::from_le_bytes(row[4..8].try_into().unwrap()) as usize;
         let height = u16::from_le_bytes(row[8..10].try_into().unwrap()) as usize;
         assert!(width > 0 && width <= 160 && height <= 10);
         assert_ne!(row, lcd_row("ARTIST - TITLE").unwrap());
+        // The columns of each character follow the pixels; the space between is empty.
+        let glyphs = |row: &[u8]| -> Vec<bool> {
+            let at = |i: usize| usize::from(u16::from_le_bytes([row[i], row[i + 1]]));
+            let end = 10 + (at(4) * at(8)).div_ceil(8);
+            let pairs = row[end..].as_chunks::<4>().0.iter();
+            pairs.map(|b| b[..2] != b[2..]).collect()
+        };
+        assert_eq!(glyphs(&lcd_row("a b").unwrap()), [true, false, true]);
+        // No font has a noncharacter: a question mark stands in, not the font's box.
+        assert_eq!(lcd_row("a\u{10fffe}b").unwrap(), lcd_row("a?b").unwrap());
         // Optional system CJK fonts are not assumed on CI's minimal installation.
         let cjk = std::process::Command::new("fc-match")
             .args(["-f", "%{lang}", ":charset=65e5 672c 8a9e"])
@@ -260,6 +348,9 @@ mod tests {
                     .any(|s| s == "ja")
             });
         if cjk {
+            // A line may break on either side of each.
+            let around = [false, true, false, false, true, false];
+            assert_eq!(glyphs(&lcd_row("日本").unwrap()), around);
             assert_ne!(lcd_row("日").unwrap(), lcd_row("本").unwrap());
             assert_ne!(lcd_row("本").unwrap(), lcd_row("語").unwrap());
         }

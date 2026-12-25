@@ -10,6 +10,7 @@ export XDG_RUNTIME_DIR="$scratch/runtime" G13MAP_CONFIG="$scratch/config"
 export G13MAP_PIPE="$scratch/pipe" G13MAP_OUT_PIPE="$scratch/out"
 export G13MAP_UNIT=0 G13MAP_ANALOG=1 G13MAP_ANALOG_MAP="$scratch/analog.map"
 export WINDOWID=424242
+unset CLAUDECODE  # set when Claude Code runs this script; a case below sets it
 feed="$XDG_RUNTIME_DIR/g13map-pipe.agents/$WINDOWID"
 "$bin" --version
 hook() {
@@ -174,5 +175,38 @@ wait "$shell_pid"
 if "$bin" agent status | rg -q '424242: .*shells'; then echo 'FAIL: exited shell still counted' >&2; exit 1; fi
 hook SessionEnd "$shell_payload"
 test ! -e "$XDG_RUNTIME_DIR/g13map-pipe.agents/shells-424242"
+
+# Claude Code names a command it left running; its stdout is the task's file. The shell
+# leaves the count on exit, and a command never reported as background does not enter it.
+mkdir -p "$scratch/tasks"
+WINDOWID=424243 cfeed prompt
+sh -c 'sleep 1; true' > "$scratch/tasks/bg1.output" &
+shell_pid=$!
+sh -c 'sleep 1; true' > "$scratch/tasks/fg1.output" &
+fore_pid=$!
+trap 'kill "$shell_pid" "$fore_pid" 2>/dev/null || true; rm -rf -- "$scratch"' EXIT
+WINDOWID=424243 cfeed posttool '{"tool_name":"Bash","tool_response":{"backgroundTaskId":"bg1"}}'
+if ! "$bin" agent status | rg -q '424243: .* shells 1$'; then
+  echo 'FAIL: a Claude background shell is not counted once' >&2; exit 1
+fi
+wait "$shell_pid" "$fore_pid"
+if "$bin" agent status | rg -q '424243: .*shells'; then echo 'FAIL: exited Claude shell still counted' >&2; exit 1; fi
+
+# A subagent's tools and a Codex thread Claude Code opened leave the session's feed alone.
+WINDOWID=424243 cfeed posttool '{"tool_name":"Read"}'
+before=$(cat "$cfeed_file")
+WINDOWID=424243 cfeed pretool '{"tool_name":"Read","agent_id":"a1"}'
+test "$(cat "$cfeed_file")" = "$before"
+jq -nc '{type:"session_meta",payload:{originator:"Claude Code"}}' > "$scratch/delegate.jsonl"
+delegate=$(jq -nc --arg path "$scratch/delegate.jsonl" '{session_id:"d1",cwd:"/",transcript_path:$path,tool_name:"request_user_input"}')
+for event in UserPromptSubmit PreToolUse Stop SessionEnd; do
+  WINDOWID=424243 hook "$event" "$delegate"
+  test "$(cat "$cfeed_file")" = "$before"
+done
+# Nor does a Codex run from Claude's shell, whose WINDOWID is only inherited.
+CLAUDECODE=1 WINDOWID=424243 hook UserPromptSubmit '{"cwd":"/"}'
+test "$(cat "$cfeed_file")" = "$before"
+WINDOWID=424243 cfeed end
+test ! -e "$XDG_RUNTIME_DIR/g13map-pipe.agents/shells-424243"
 "$bin" agent hooks codex | jq -e '.hooks | length == 11' > /dev/null
-echo 'PASS: hook lifecycle, silent output, clocks, concurrent counts, TUI keying, context metadata, background shell exit, cleanup'
+echo 'PASS: hook lifecycle, silent output, clocks, concurrent counts, TUI keying, context metadata, background shell exit, subagents and delegates, cleanup'

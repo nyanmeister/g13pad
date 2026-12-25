@@ -4,7 +4,7 @@ use super::{App, View};
 use crate::adjust::Adjust;
 use crate::lcd;
 use crate::profile::Display;
-use egui::{Color32, ColorImage, Key, RichText, Sense, TextureHandle, TextureOptions, Vec2};
+use egui::{ColorImage, Key, RichText, Sense, TextureHandle, TextureOptions, Vec2};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -430,7 +430,6 @@ impl App {
                             pick = Some(s.name);
                         }
                         ui.vertical(|ui| {
-                            ui.set_min_width(330.0);
                             let title = if self.profile.lcd.as_deref() == Some(s.name) {
                                 RichText::new(s.name).strong().underline()
                             } else {
@@ -535,7 +534,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Font");
             egui::ComboBox::from_id_salt("text-font")
-                .width(420.0)
+                .width(420_f32.min(ui.available_width() - 8.0))
+                .truncate()
                 .selected_text(font_label)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.text_opts.font, None, "Roboto Mono (default)");
@@ -568,12 +568,13 @@ impl App {
         ui.separator();
         ui.label(RichText::new("On the screen").weak());
         if let Some((texture, animation, _)) = &self.text_preview {
-            ui.image((texture.id(), Vec2::new(480.0, 129.0)));
+            let w = 480_f32.min(ui.available_width());
+            ui.image((texture.id(), Vec2::new(w, w * 43.0 / 160.0)));
             ui.label(RichText::new(format!("{} frame(s)", animation.frames.len())).weak());
         } else if self.lcd_text.trim().is_empty() {
             ui.label(RichText::new("Type something above to see it here.").weak());
         } else {
-            ui.colored_label(Color32::from_rgb(255, 120, 100), &self.text_error);
+            ui.colored_label(ui.visuals().error_fg_color, &self.text_error);
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {

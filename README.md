@@ -13,9 +13,10 @@ API key; `g13map ra launch` starts RetroArch with the game readers attached, and
 have readers of their own (`g13map ra fzero`, `g13map ra bn2`: F-Zero GX race data and
 [Battle Network 2](docs/battle-network-2.md) style progress).
 
-Here is the editor, opened with `g13map edit`:
+Here is the editor, opened with `g13map edit`. The window is lit by the active profile's
+backlight colour, here a blue-violet:
 
-<img width="992" height="712" alt="The g13pad editor: the board outline, a profile's bindings, LCD and backlight settings" src="https://github.com/user-attachments/assets/b0110d2e-496f-4714-913e-0a1334ea8aba" />
+![The g13pad editor: the pad with a profile's bindings, its LCD picture and backlight, and the pane for the chosen key](docs/images/editor-board.png)
 
 ## What is in the box
 
@@ -53,8 +54,7 @@ Two of the built-in LCD animations, shown in the panel's own two colours (sample
 video of the glass). The editor's **Animations** view previews all of them live and
 keeps one with a click:
 
-<img width="992" height="712" alt="image" src="https://github.com/user-attachments/assets/58bd485a-212e-444c-b9c1-937033c7e3d3" />
-
+![The Animations view: eleven built-in scenes, and the screen pane beside them](docs/images/editor-animations.png)
 
 ![The health meter: a heartbeat, a readout, bars for health and shield, the backlight by band](docs/images/health-meter.gif)
 
@@ -102,18 +102,18 @@ Red mute labels distinguish SYSTEM, MUMBLE and BOTH; blue means transmission.
 See the [Mumble integration](contrib/mumble-voice/README.md). Discord has a separate
 placeholder while its state provider is pending.
 **Coding agent turn** shows Claude Code or Codex activity, a turn stopwatch,
-background agents and a green ready screen. Questions blink slowly in the current
-turn colour; automatic review stays steady yellow, while human permission requests
-blink yellow. Explicitly reported denials blink red three times, then hold.
-Long activity labels scroll with a one-second hold at each end. See
+background shells and agents, and a green ready screen. Permission requests, and questions
+the agent is blocked on, blink yellow; a question it works on past blinks slowly in the
+turn's colour, and automatic review stays steady yellow. Explicitly reported denials blink
+red three times, then hold. Long activity labels scroll with a one-second hold at each end. See
 [agent setup and event limits](docs/agent-display.md) for the harness hooks.
 
 [MPD listening history and music controls](docs/mpd-music.md) add an independent
 SQLite companion service, G13 Music bindings, and queued album/smart shuffle.
 The driver only emits action tokens; history and playback policy live outside it.
 
-[MPD playback](docs/mpd-statistics.md) (**Music (MPD): what is playing**) shows Artist - Title,
-qualified plays and last played date, elapsed/remaining time, and an MPD-only audio
+[MPD playback](docs/mpd-statistics.md) (**Music (MPD): what is playing**) shows the song, the
+artist, qualified plays between elapsed and remaining time, and an MPD-only audio
 level history. The graph freezes on pause and survives profile switches.
 
 [mpv playback](docs/mpv-playback.md) adds decoder, recent frame drops, A/V sync,

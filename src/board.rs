@@ -4,11 +4,16 @@
 //! off that image; nominal coordinates are photo pixels minus (50, 80). Drawn with egui's
 //! painter and hit-tested for selection. The G-keys fan out: wider pitch and larger keys toward
 //! the bottom row, the outer keys tilted and a few pixels higher than the centre ones.
+use crate::gui::theme::{
+    contrast, medium, mix,
+    paint::{band, outward, Cap},
+    Look,
+};
 use crate::keys::action_label;
 use crate::profile::Profile;
 use egui::{
-    epaint::TextShape, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Shape, Stroke,
-    TextureId, Ui, Vec2,
+    epaint::{RectShape, TextShape},
+    Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, TextureId, Ui, Vec2,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -134,6 +139,45 @@ fn triangles(points: &[[f32; 2]]) -> Vec<[u32; 3]> {
         remaining[2] as u32,
     ]);
     result
+}
+
+/// Cuts every corner of a closed line at a quarter of its two sides; twice over, the traced
+/// polygon reads as a moulded curve.
+fn rounded(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    (0..points.len())
+        .flat_map(|i| {
+            let ([ax, ay], [bx, by]) = (points[i], points[(i + 1) % points.len()]);
+            [0.25, 0.75].map(|t| [ax + (bx - ax) * t, ay + (by - ay) * t])
+        })
+        .collect()
+}
+
+/// How far each point of the edge can be moved outward before the strip between it and its
+/// neighbour folds over itself, which in a hollow the two directions soon make it do; near a
+/// hollow only gradually more.
+fn reach(points: &[[f32; 2]]) -> Vec<f32> {
+    let n = points.len();
+    let at = |i: usize| Vec2::from(points[i % n]);
+    let out = |i: usize| outward(at(i + n - 1), at(i + 1));
+    let strip: Vec<f32> = (0..n)
+        .map(|i| {
+            let side = at(i + 1) - at(i);
+            let closing = -(out((i + 1) % n) - out(i)).dot(side.normalized());
+            if closing > 0.0 {
+                0.9 * side.length() / closing
+            } else {
+                f32::INFINITY
+            }
+        })
+        .collect();
+    let hollow = |i: usize| strip[i].min(strip[(i + n - 1) % n]);
+    (0..n)
+        .map(|i| {
+            (0..n)
+                .map(|j| hollow(j) + 0.5 * (at(i) - at(j)).length())
+                .fold(f32::INFINITY, f32::min)
+        })
+        .collect()
 }
 
 fn spot(
@@ -313,7 +357,11 @@ pub fn spots() -> Vec<Spot> {
 pub struct Board {
     pub spots: Vec<Spot>,
     pub layout: std::collections::HashMap<String, String>,
+    /// The device's edge, its traced corners rounded off, and the triangles that fill it.
+    outline: Vec<[f32; 2]>,
     triangles: Vec<[u32; 3]>,
+    /// How far a glow may reach out from each point of the edge.
+    reach: Vec<f32>,
 }
 
 fn rot(v: Vec2, a: f32) -> Vec2 {
@@ -323,19 +371,24 @@ fn rot(v: Vec2, a: f32) -> Vec2 {
 
 impl Board {
     pub fn new() -> Self {
+        let outline = rounded(&rounded(&OUTLINE));
         Board {
             spots: spots(),
             layout: Default::default(),
-            triangles: triangles(&OUTLINE),
+            triangles: triangles(&outline),
+            reach: reach(&outline),
+            outline,
         }
     }
 
     /// Draws the board into the available space, returns the clicked control if any ("LCD"
     /// for the panel) and whether it was a double click. `lcd` is the current LCD image as a texture, if there is one;
     /// `modes_on` shows the M-keys as profile selectors.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &self,
         ui: &mut Ui,
+        look: &Look,
         profile: &Profile,
         selected: Option<&str>,
         analog: bool,
@@ -344,64 +397,136 @@ impl Board {
     ) -> Option<(&'static str, bool)> {
         let avail = ui.available_size();
         // Leave room for the instructions, stick controls and LCD-error checkbox below.
-        let scale = (avail.x / W).min((avail.y - 78.0) / H).clamp(0.5, 1.6);
-        let (resp, painter) = ui.allocate_painter(Vec2::new(W * scale, H * scale), Sense::click());
+        // In a narrow pane two of those wrap.
+        let below = if avail.x < 560.0 { 104.0 } else { 78.0 };
+        let scale = (avail.x / W).min((avail.y - below) / H).clamp(0.3, 1.6);
+        let size = Vec2::new(W, H) * scale;
+        let (_, resp) = ui
+            .vertical_centered(|ui| ui.allocate_exact_size(size, Sense::click()))
+            .inner;
+        // The whole pane, not only the drawing's own rectangle: its glow reaches past that.
+        let painter = ui.painter().clone();
         let origin = resp.rect.min;
         let map = |p: Pos2| origin + (p.to_vec2() + OFF) * scale;
-        let [br, bg, bb] = profile.rgb.unwrap_or([31, 0, 127]);
-        let back = Color32::from_rgb(br, bg, bb);
-        let tint = |a: u8| Color32::from_rgba_unmultiplied(back.r(), back.g(), back.b(), a);
+        let (theme, light) = (&look.theme, &look.light);
+        look.desk(&painter, ui.clip_rect(), resp.rect);
+        let reach = |i: usize| self.reach[i] * scale;
         // body
-        let pts = |o: &[[f32; 2]]| {
-            o.iter()
-                .map(|[x, y]| map(Pos2::new(*x, *y)))
-                .collect::<Vec<Pos2>>()
-        };
+        let outline: Vec<Pos2> = self
+            .outline
+            .iter()
+            .map(|[x, y]| map(Pos2::new(*x, *y)))
+            .collect();
+        let shadow: Vec<Pos2> = outline
+            .iter()
+            .map(|p| *p + Vec2::new(0.0, 7.0 * scale))
+            .collect();
+        band(
+            &painter,
+            &shadow,
+            reach,
+            16.0 * scale,
+            Color32::from_black_alpha(150),
+        );
+        band(
+            &painter,
+            &outline,
+            reach,
+            30.0 * scale,
+            light.shine(0.5 * theme.pool * theme.bleed),
+        );
         let mesh = egui::Mesh {
-            vertices: pts(&OUTLINE)
-                .into_iter()
-                .map(|pos| egui::epaint::Vertex {
-                    pos,
+            vertices: outline
+                .iter()
+                .zip(&self.outline)
+                .map(|(pos, [_, y])| egui::epaint::Vertex {
+                    pos: *pos,
                     uv: egui::epaint::WHITE_UV,
-                    color: Color32::from_gray(30),
+                    color: mix(theme.shell[0], theme.shell[1], (y + OFF.y) / H),
                 })
                 .collect(),
             indices: self.triangles.iter().flatten().copied().collect(),
             ..Default::default()
         };
         painter.add(mesh);
-        painter.add(Shape::closed_line(
-            pts(&OUTLINE[..]),
-            Stroke::new(1.5, Color32::from_gray(70)),
-        ));
+        band(
+            &painter,
+            &outline,
+            reach,
+            -3.0 * scale,
+            theme.rim.gamma_multiply(0.25),
+        );
+        painter.add(Shape::closed_line(outline, Stroke::new(1.2, theme.rim)));
         painter.text(
             map(Pos2::new(250.0, 647.0)),
             Align2::CENTER_CENTER,
             "G13",
-            FontId::proportional(15.0 * scale),
-            Color32::from_gray(58),
+            medium(20.0 * scale),
+            theme.rim.gamma_multiply(0.7),
         );
+        // The light the keys leak onto the body, under all of them so no cap is lit by its
+        // neighbour's.
+        let cap = |s: &Spot| Cap {
+            centre: map(s.centre),
+            half: s.size * scale / 2.0,
+            angle: s.angle,
+            cut: theme.cut * scale * if s.size.y < 16.0 { 0.5 } else { 1.0 },
+        };
+        let mode_key = |s: &Spot| modes_on && crate::modes::KEYS.contains(&s.name);
+        let bound = |s: &Spot| profile.binds.contains_key(s.name) || mode_key(s);
+        for s in self.spots.iter().filter(|s| s.kind == Kind::Key) {
+            if selected == Some(s.name) {
+                cap(s).halo(&painter, 22.0 * scale, light.shine(theme.bleed));
+            } else if bound(s) {
+                cap(s).halo(&painter, 12.0 * scale, light.shine(0.6 * theme.bleed));
+            }
+        }
         // LCD
         let lcd_rect = Rect::from_min_max(map(LCD.min), map(LCD.max));
         let hover = resp.hover_pos();
         let lcd_hover = hover.is_some_and(|p| lcd_rect.contains(p));
-        painter.rect_filled(
-            lcd_rect,
-            CornerRadius::same(3),
-            Color32::from_rgb(20, 24, 20),
-        );
+        let lcd_selected = selected == Some("LCD");
+        let reach = if lcd_selected { 26.0 } else { 16.0 } * scale;
+        let glow = light.shine(if lcd_selected { 0.9 } else { 0.45 } * theme.bleed);
+        painter
+            .add(RectShape::filled(lcd_rect.expand(reach * 0.5), 8, glow).with_blur_width(reach));
+        painter.rect_filled(lcd_rect.expand(5.0 * scale), 5, theme.key_edge);
+        let [dark, lit] = light.glass;
+        painter.rect_filled(lcd_rect, 2, dark);
         match lcd {
             Some(id) => {
-                // The panel's true aspect inside the bezel.
+                // The panel's true aspect inside the bezel. The texture is grey, 28 for a dark
+                // pixel and 215 for a lit one; laid on as added light it brings each to what
+                // the glass shows for it.
                 let img = Rect::from_center_size(
                     lcd_rect.center(),
                     Vec2::new(lcd_rect.width(), lcd_rect.width() * 43.0 / 160.0),
                 );
+                let add = |lit: u8, dark: u8| {
+                    (lit.saturating_sub(dark) as f32 * 255.0 / (215.0 - 28.0)) as u8
+                };
+                let add = [
+                    add(lit.r(), dark.r()),
+                    add(lit.g(), dark.g()),
+                    add(lit.b(), dark.b()),
+                ];
+                // What the texture's dark pixels add is taken off the ground first; the strips
+                // over and under the picture get it back.
+                let under = |dark: u8, add: u8| dark.saturating_sub((add as u32 * 28 / 255) as u8);
+                let ground = [
+                    under(dark.r(), add[0]),
+                    under(dark.g(), add[1]),
+                    under(dark.b(), add[2]),
+                ];
+                let [r, g, b] = [0, 1, 2].map(|c| ground[c] + (add[c] as u32 * 28 / 255) as u8);
+                painter.rect_filled(lcd_rect, 2, Color32::from_rgb(r, g, b));
+                let [r, g, b] = ground;
+                painter.rect_filled(img, 0, Color32::from_rgb(r, g, b));
                 painter.image(
                     id,
                     img,
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
+                    Color32::from_rgb_additive(add[0], add[1], add[2]),
                 );
             }
             None => {
@@ -410,19 +535,24 @@ impl Board {
                     Align2::CENTER_CENTER,
                     "LCD 160×43",
                     FontId::proportional(12.0 * scale),
-                    Color32::from_gray(140),
+                    if contrast(dark, theme.text) >= contrast(dark, theme.field) {
+                        theme.text
+                    } else {
+                        theme.field
+                    },
                 );
             }
         }
-        painter.rect_filled(lcd_rect, CornerRadius::same(3), tint(70));
-        let lcd_stroke = if selected == Some("LCD") {
-            Stroke::new(2.5 * scale, Color32::from_rgb(255, 200, 60))
+        let lcd_stroke = if lcd_selected {
+            Stroke::new(2.5 * scale, light.line)
+        } else if lcd_hover {
+            Stroke::new(1.0, theme.rim)
         } else {
-            Stroke::new(1.0, Color32::from_gray(if lcd_hover { 140 } else { 90 }))
+            Stroke::new(1.0, theme.outline)
         };
         painter.rect_stroke(
-            lcd_rect,
-            CornerRadius::same(3),
+            lcd_rect.expand(5.0 * scale),
+            5,
             lcd_stroke,
             egui::StrokeKind::Outside,
         );
@@ -437,7 +567,41 @@ impl Board {
         // stick well and cap
         let well =
             Rect::from_min_max(map(STICK_SQUARE.min), map(STICK_SQUARE.max)).expand(4.0 * scale);
-        painter.rect_filled(well, CornerRadius::same(8), Color32::from_gray(36));
+        painter.rect(
+            well,
+            0,
+            theme.field,
+            Stroke::new(1.0, theme.outline),
+            egui::StrokeKind::Outside,
+        );
+        // The dish the stick stands in, while it is a controller and has no zones to press.
+        if analog {
+            for (radius, ink) in [(0.46, theme.shell[1]), (0.36, theme.field)] {
+                painter.circle(
+                    well.center(),
+                    well.width() * radius,
+                    ink,
+                    Stroke::new(1.0, theme.outline),
+                );
+            }
+        }
+        // The small lamps over the M-keys. With M-key switching on they show the lit sum, which
+        // only the watcher knows.
+        if !modes_on {
+            for (i, x) in [137.0, 212.0, 287.0, 362.0].into_iter().enumerate() {
+                let on = profile.leds.unwrap_or(0) & (1 << i) != 0;
+                let c = map(Pos2::new(x, 144.0));
+                if on {
+                    let glow = Rect::from_center_size(c, Vec2::splat(10.0 * scale));
+                    painter.add(
+                        RectShape::filled(glow, 5, theme.fault.gamma_multiply(0.5))
+                            .with_blur_width(8.0 * scale),
+                    );
+                }
+                let ink = if on { theme.fault } else { theme.key_edge };
+                painter.circle_filled(c, 2.2 * scale, ink);
+            }
+        }
         for s in &self.spots {
             let c = map(s.centre);
             let half = s.size * scale / 2.0;
@@ -452,47 +616,53 @@ impl Board {
                 }
             });
             let action = profile.binds.get(s.name).map(String::as_str);
-            let face = match s.kind {
-                _ if inert => Color32::from_gray(48),
-                Kind::Deco => Color32::from_gray(44),
-                Kind::Key => Color32::from_gray(if is_hover { 96 } else { 78 }),
-                _ => Color32::from_gray(if is_hover { 80 } else { 64 }),
+            let mode_key = mode_key(s);
+            let bound = bound(s) && !inert && s.kind != Kind::Deco;
+            let warm = |c: Color32| {
+                let c = if is_hover { mix(c, theme.rim, 0.3) } else { c };
+                if is_sel && !inert {
+                    mix(c, light.line, 0.85)
+                } else if bound {
+                    theme.lit_cap(c, light.deep, light.power * if locked { 0.5 } else { 1.0 })
+                } else {
+                    c
+                }
             };
+            let face = theme.key.map(warm);
             let stroke = if is_sel {
-                Stroke::new(2.5 * scale, Color32::from_rgb(255, 200, 60))
+                Stroke::new(2.0 * scale, light.line)
+            } else if inert || s.kind == Kind::Deco {
+                Stroke::new(1.0, theme.key_edge)
             } else {
                 Stroke::new(
                     1.0,
-                    Color32::from_gray(if inert || s.kind == Kind::Deco {
-                        70
-                    } else {
-                        115
-                    }),
+                    mix(
+                        theme.outline,
+                        light.lamp,
+                        if bound { 0.35 * light.power } else { 0.0 },
+                    ),
                 )
             };
-            let mode_key = modes_on && crate::modes::KEYS.contains(&s.name);
-            let bound = (action.is_some() || mode_key) && !inert && s.kind != Kind::Deco;
-            let fill_tint = tint(if locked { 40 } else { 90 });
             let round = s.kind == Kind::Top || (s.kind != Kind::Zone && s.size.x == s.size.y);
             if round {
-                painter.circle(c, half.x, face, stroke);
-                if bound {
-                    painter.circle_filled(c, half.x, fill_tint);
+                painter.circle(c, half.x, face[1], stroke);
+                painter.circle_filled(c, half.x * 0.78, face[0]);
+            } else if s.kind == Kind::Zone {
+                // While the stick is a controller its zones are only the well around it.
+                if !inert || is_sel || is_hover {
+                    let r = Rect::from_center_size(c, half * 2.0);
+                    painter.rect(r, 2, face[1], stroke, egui::StrokeKind::Inside);
                 }
             } else {
-                let pts: Vec<Pos2> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-                    .iter()
-                    .map(|(sx, sy)| c + rot(Vec2::new(half.x * sx, half.y * sy), s.angle))
-                    .collect();
-                painter.add(Shape::convex_polygon(pts.clone(), face, stroke));
-                if bound {
-                    painter.add(Shape::convex_polygon(pts, fill_tint, Stroke::NONE));
-                }
+                cap(s).face(&painter, face, stroke);
             }
-            let fg = if inert || s.kind == Kind::Deco {
-                Color32::from_gray(120)
+            // The key's own name is the quiet one of its two words; what it sends is lit.
+            let (name_ink, fg) = if is_sel && !inert {
+                (theme.field, theme.field)
+            } else if bound {
+                (light.on_key, mix(light.line, Color32::WHITE, 0.75))
             } else {
-                Color32::from_gray(235)
+                (theme.quiet, theme.quiet)
             };
             let shown = if locked {
                 profile
@@ -509,7 +679,7 @@ impl Board {
                     _ => "clear",
                 }
                 .to_string()
-            } else if s.kind == Kind::Deco {
+            } else if s.kind == Kind::Deco || (s.kind == Kind::Zone && inert) {
                 String::new()
             } else {
                 action
@@ -558,34 +728,33 @@ impl Board {
             let big = s.kind == Kind::Key && s.size.y >= 30.0;
             if big {
                 // name top-left, binding bottom-centre, both in the key's tilted frame
-                let nf = FontId::proportional(11.0 * scale);
-                let galley = painter.layout_no_wrap(name.to_string(), nf, fg);
+                let nf = medium(10.0 * scale);
+                let galley = painter.layout_no_wrap(name.to_string(), nf, name_ink);
+                // Clear of the cut corner, or in the middle of a key too narrow for that.
+                let (left, wide) = (-half.x + 7.0 * scale, galley.size().x);
+                let from_left = if left + wide <= -left {
+                    left
+                } else {
+                    -wide / 2.0
+                };
+                let pos = c + rot(Vec2::new(from_left, -half.y + 2.0 * scale), s.angle);
+                painter.add(TextShape::new(pos, galley, name_ink).with_angle(s.angle));
+                let galley = fitted(&painter, &shown, s.size.x - 6.0, scale, fg);
+                let size = galley.size();
                 let pos = c + rot(
-                    Vec2::new(-half.x + 4.0 * scale, -half.y + 2.0 * scale),
+                    Vec2::new(-size.x / 2.0, half.y - size.y - 2.0 * scale),
                     s.angle,
                 );
                 painter.add(TextShape::new(pos, galley, fg).with_angle(s.angle));
-                let bf = FontId::proportional(11.0 * scale);
-                let colour = if action.is_some() {
-                    Color32::WHITE
-                } else {
-                    Color32::from_gray(150)
-                };
-                let galley = painter.layout_no_wrap(clip(&shown, s.size.x / 6.2), bf, colour);
-                let size = galley.size();
-                let pos = c + rot(
-                    Vec2::new(-size.x / 2.0, half.y - size.y - 3.0 * scale),
-                    s.angle,
-                );
-                painter.add(TextShape::new(pos, galley, colour).with_angle(s.angle));
             } else {
                 let text = match s.kind {
                     Kind::Deco => String::new(),
+                    Kind::Zone if inert => String::new(),
                     Kind::Top => format!("{name}: {shown}"),
                     _ if s.size.y < 16.0 || s.kind == Kind::Zone => format!("{name}: {shown}"),
                     _ => format!("{name}\n{shown}"),
                 };
-                let font = FontId::proportional(9.0 * scale);
+                let font = medium(9.0 * scale);
                 if s.size.y > s.size.x * 1.5 {
                     // narrow and tall: rotated text, read bottom to top
                     let galley = painter.layout_no_wrap(clip(&text, s.size.y / 5.2), font, fg);
@@ -627,6 +796,24 @@ impl Board {
     }
 }
 
+/// A binding's label at the largest of four sizes that fits a key `width` wide, clipped
+/// when even the smallest does not.
+fn fitted(
+    painter: &egui::Painter,
+    text: &str,
+    width: f32,
+    scale: f32,
+    ink: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    for size in [14.0, 12.0, 10.0, 8.5] {
+        let galley = painter.layout_no_wrap(text.to_string(), medium(size * scale), ink);
+        if galley.size().x <= width * scale {
+            return galley;
+        }
+    }
+    painter.layout_no_wrap(clip(text, width / 5.6), medium(10.0 * scale), ink)
+}
+
 fn clip(text: &str, max_chars: f32) -> String {
     let max = max_chars.max(3.0) as usize;
     if text.chars().count() <= max {
@@ -635,5 +822,62 @@ fn clip(text: &str, max_chars: f32) -> String {
         let mut s: String = text.chars().take(max.saturating_sub(1)).collect();
         s.push('…');
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rounded_body_is_filled_once_and_only_inside() {
+        let board = Board::new();
+        let cross = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+            (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        };
+        assert_eq!(board.triangles.len(), board.outline.len() - 2);
+        // Shoelace area of the outline against the sum of its triangles: overlaps, gaps and a
+        // triangle across the waist all make the sum larger or smaller.
+        let o = &board.outline;
+        let outline: f32 = (0..o.len())
+            .map(|i| cross([0.0, 0.0], o[i], o[(i + 1) % o.len()]) / 2.0)
+            .sum();
+        let filled: f32 = board
+            .triangles
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|i| o[i as usize]);
+                cross(a, b, c).abs() / 2.0
+            })
+            .sum();
+        assert!(
+            (outline - filled).abs() < outline * 0.00001,
+            "{outline} {filled}"
+        );
+        // At the width the glow is drawn, no strip of it is folded over.
+        let n = o.len();
+        let out = |i: usize| {
+            let [a, b, c] = [i + n - 1, i, i + 1].map(|k| Vec2::from(o[k % n]));
+            b + outward(a, c) * board.reach[i % n].min(30.0)
+        };
+        for i in 0..n {
+            let side = Vec2::from(o[(i + 1) % n]) - Vec2::from(o[i]);
+            assert!(
+                (out(i + 1) - out(i)).dot(side) > 0.0,
+                "folded at {:?}",
+                o[i]
+            );
+        }
+        // The glow is held back in the waist's hollow and nowhere near the straight top.
+        let nearest = |x: f32, y: f32| {
+            (0..o.len())
+                .min_by(|&i, &j| {
+                    let d = |k: usize| (o[k][0] - x).hypot(o[k][1] - y);
+                    d(i).total_cmp(&d(j))
+                })
+                .unwrap()
+        };
+        assert!(board.reach[nearest(439.0, 588.0)] < 30.0);
+        assert!(board.reach[nearest(225.0, -3.0)] > 60.0);
     }
 }

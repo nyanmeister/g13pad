@@ -47,13 +47,13 @@ xdotool windowfocus --sync "$win"
 sleep .7
 magick import -display "$DISPLAY" -window "$win" "$out/board-normal.png"
 # Verify key and sloping thumb-button hit regions, using only this display's pointer.
-for selection in '145 265 G2' '448 558 DOWN'; do
+for selection in '216 265 G2' '513 556 DOWN'; do
   # shellcheck disable=SC2086 # Intentional split of fixed numeric test tuples.
   set -- $selection
   xdotool mousemove --window "$win" "$1" "$2" click 1
   sleep .2
   magick import -display "$DISPLAY" -window "$win" "$out/selected-$3.png"
-  magick "$out/selected-$3.png" -crop 320x125+660+56 "$out/selection.png"
+  magick "$out/selected-$3.png" -crop 320x125+660+56 -colorspace gray -negate "$out/selection.png"
   tesseract "$out/selection.png" "$out/selection" 2>/dev/null
   rg -q "^$3" "$out/selection.txt"
 done
@@ -67,6 +67,10 @@ app_pid=''
 if command -v lxqt-panel >/dev/null; then
   export XDG_CONFIG_HOME="$fixture/xdg" XDG_CACHE_HOME="$fixture/cache"
   mkdir -p "$XDG_CONFIG_HOME/lxqt"
+  # The panel writes a profile's name beside the mark, except for `default`; the second
+  # click below needs a name to land on.
+  cp "$G13MAP_CONFIG/profiles/default.bind" "$G13MAP_CONFIG/profiles/board.bind"
+  printf 'board\n' > "$G13MAP_CONFIG/active"
   cat > "$XDG_CONFIG_HOME/lxqt/panel.conf" <<CONFIG
 [General]
 __userfile__=true

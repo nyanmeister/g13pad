@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Microphone choice for the audio display and the mic bindings: the inputs are listed off the GUI thread.
 use super::App;
-use egui::Color32;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -99,7 +98,7 @@ impl App {
             refresh = ui.button("Refresh").clicked();
         });
         if !self.microphones.error.is_empty() {
-            ui.colored_label(Color32::YELLOW, &self.microphones.error);
+            ui.colored_label(ui.visuals().warn_fg_color, &self.microphones.error);
         } else if selected.is_some_and(|name| !inputs.devices.iter().any(|d| d.name == name))
             && self.microphones.pending.is_none()
         {

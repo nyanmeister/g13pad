@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Codex lifecycle events, adapted to the harness-independent agent feed.
 use super::{
-    feeder::{next, Action},
+    feeder::{from_subagent, next, Action},
     Attention, State,
 };
 use serde_json::Value;
@@ -38,6 +38,24 @@ pub(super) fn hooks(human_approvals: bool) -> String {
     serde_json::to_string_pretty(&serde_json::json!({"hooks":hooks})).unwrap()
 }
 
+/// Whether this thread is one Claude Code started through its Codex plugin: the rollout's
+/// first line says who opened the thread. Such a thread is Claude's subagent and has no
+/// terminal, but matches any Codex TUI in the same directory, so it gets no feed at all.
+pub(super) fn delegated(json: &Value) -> bool {
+    use std::io::{BufRead, Read};
+    let Some(path) = json["transcript_path"].as_str() else {
+        return false;
+    };
+    let mut line = String::new();
+    let read = std::fs::File::open(path)
+        .and_then(|f| std::io::BufReader::new(f.take(1 << 20)).read_line(&mut line));
+    let meta: Value = match read {
+        Ok(_) => serde_json::from_str(&line).unwrap_or(Value::Null),
+        Err(_) => Value::Null,
+    };
+    meta["payload"]["originator"] == "Claude Code"
+}
+
 pub(super) fn event(event: &str, json: &Value, current: Option<State>, now: SystemTime) -> Action {
     // Explicit adapter input, not an invented Codex lifecycle hook. A caller
     // that actually received a rejection can report it without text guessing.
@@ -72,6 +90,11 @@ pub(super) fn event(event: &str, json: &Value, current: Option<State>, now: Syst
         };
         return Action::Set(state, ttl);
     }
+    // Codex marks a tool event inside a subagent with `agent_id`, like Claude Code. A
+    // remote check on one is nothing the user can act on.
+    if json["agent_id"].is_string() && event != "HumanPermissionRequest" {
+        return from_subagent(event == "PostToolUse", "", current);
+    }
     // An async question returns before the user answers. Keep its attention
     // state through independent work; the next user prompt acknowledges it.
     if matches!(
@@ -103,7 +126,17 @@ pub(super) fn event(event: &str, json: &Value, current: Option<State>, now: Syst
         return Action::Nothing;
     }
     let mapped = match event {
-        "UserPromptSubmit" => "prompt",
+        // Codex sends no list of what still runs, so a missed stop would count forever:
+        // each prompt starts from none.
+        "UserPromptSubmit" => {
+            let current = current.map(|s| {
+                s.with_trailer(super::Trailer {
+                    agents: 0,
+                    ..s.trailer()
+                })
+            });
+            return next("prompt", json, current, now);
+        }
         "PreToolUse" | "PreCompact" => {
             match json["tool_name"].as_str() {
                 Some("request_user_input" | "functions.request_user_input") => {
@@ -117,7 +150,8 @@ pub(super) fn event(event: &str, json: &Value, current: Option<State>, now: Syst
             let tool = if event == "PreCompact" {
                 "COMPACTING"
             } else {
-                match json["tool_name"].as_str().unwrap_or("") {
+                let tool = json["tool_name"].as_str().unwrap_or("");
+                match tool.strip_prefix("collaboration").unwrap_or(tool) {
                     "apply_patch" => "Edit",
                     "exec_command" | "shell" | "shell_command" => "Bash",
                     "spawn_agent" | "Agent" => "SPAWN AGENT",
@@ -422,6 +456,47 @@ mod tests {
             event("SessionEnd", &Value::Null, Some(denied), at(5000)),
             Action::Clear
         );
+    }
+
+    #[test]
+    fn a_codex_subagent_s_tools_leave_the_session_s_state_alone() {
+        let s = super::super::parse("turn WAIT_AGENT started 1000 agents 1", at(0), at(0));
+        let inside = json!({"tool_name":"Bash","agent_id":"01a2a9a7-72ae"});
+        for name in ["PreToolUse", "PostToolUse", "PermissionRequest"] {
+            assert_eq!(
+                state(event(name, &inside, s.clone(), at(2000))),
+                s.clone().unwrap()
+            );
+        }
+        let ready = super::super::parse("ready agents 1", at(0), at(0));
+        assert_eq!(
+            event("PreToolUse", &inside, ready, at(2000)),
+            Action::Nothing
+        );
+        // A person has to answer this one.
+        let ask = state(event("HumanPermissionRequest", &inside, s, at(2000)));
+        assert_eq!(ask.to_line(), "ask started 1000 agents 1");
+        // Tool names arrive with their namespace glued on.
+        let spawn = json!({"tool_name":"collaborationspawn_agent"});
+        let s = state(event("PreToolUse", &spawn, None, at(0)));
+        assert_eq!(s.to_line(), "turn SPAWN_AGENT started 0");
+    }
+
+    #[test]
+    fn a_thread_claude_code_opened_is_told_by_its_rollout() {
+        let sandbox = crate::test_support::Sandbox::new("agent-codex-delegate");
+        let file = crate::config_dir().join("rollout.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let payload = json!({"transcript_path": file});
+        assert!(!delegated(&payload)); // No rollout to read.
+        for (originator, expected) in [("Claude Code", true), ("codex-tui", false)] {
+            let meta = json!({"type":"session_meta","payload":{"originator":originator}});
+            // A later line quoting the words is not evidence.
+            let text = format!("{meta}\n{{\"payload\":{{\"originator\":\"Claude Code\"}}}}\n");
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(delegated(&payload), expected, "{originator}");
+        }
+        drop(sandbox);
     }
 
     #[test]

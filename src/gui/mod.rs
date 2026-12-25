@@ -10,7 +10,7 @@ use crate::lcd;
 use crate::modes::{self, Modes};
 use crate::profile::{chord, chord_action, Profile, StickMode, UNBOUND};
 use crate::{daemon, load, profile_names, save, set_active};
-use egui::{Color32, ColorImage, Key, RichText, TextureHandle, TextureOptions};
+use egui::{ColorImage, Key, RichText, TextureHandle, TextureOptions};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -24,6 +24,7 @@ mod stick;
 mod switching;
 #[cfg(test)]
 mod tests;
+pub(crate) mod theme;
 
 use binding::{evdev_name, is_modifier};
 use mic::MicInputs;
@@ -72,6 +73,7 @@ impl View {
 }
 
 struct App {
+    look: theme::Look,
     board: Board,
     name: String,
     profile: Profile,
@@ -165,7 +167,7 @@ pub fn run(name: String) -> Result<String, String> {
         "g13map",
         opts,
         Box::new(move |cc| {
-            cc.egui_ctx.set_fonts(crate::fonts::with_characters(
+            cc.egui_ctx.set_fonts(theme::fonts(
                 &app.layout.values().cloned().collect::<String>(),
             ));
             Ok(Box::new(app))
@@ -179,6 +181,7 @@ impl App {
     fn new(name: String) -> Result<Self, String> {
         let (profile, notes) = load(&name)?;
         let mut app = App {
+            look: theme::Look::new(),
             board: Board::new(),
             name,
             saved: profile.clone(),
@@ -610,15 +613,14 @@ impl eframe::App for App {
         if self.layout_checked.elapsed() >= Duration::from_secs(2) {
             let layout = keys::layout_map();
             if layout != self.layout {
-                ctx.set_fonts(crate::fonts::with_characters(
-                    &layout.values().cloned().collect::<String>(),
-                ));
+                ctx.set_fonts(theme::fonts(&layout.values().cloned().collect::<String>()));
                 self.layout = layout;
                 self.board.layout = self.layout.clone();
             }
             self.layout_checked = Instant::now();
         }
         self.handle_keys(&ctx);
+        self.look.follow(&ctx, self.profile.backlight());
         if self.active_checked.elapsed() >= Duration::from_secs(1) {
             self.follow_active();
         }
@@ -681,21 +683,17 @@ impl eframe::App for App {
         if !self.dirty() {
             self.esc_armed = false;
         }
-        egui::Panel::top("bar").show(ui, |ui| {
-            ui.add_space(4.0);
-            self.top_bar(ui);
-            ui.add_space(4.0);
-        });
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let color = if self.status_err {
-                    Color32::from_rgb(255, 120, 100)
-                } else {
-                    ui.visuals().text_color()
-                };
-                ui.colored_label(color, &self.status);
+        let bar = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 6));
+        egui::Panel::top("bar")
+            .frame(bar)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                self.look.bar(ui.painter(), ui.clip_rect());
+                self.top_bar(ui);
             });
-        });
+        egui::Panel::bottom("status")
+            .frame(bar.fill(self.look.theme.bar[1]))
+            .show(ui, |ui| self.status_line(ui));
         egui::Panel::right("editor")
             .resizable(false)
             .exact_size(340.0)
@@ -734,6 +732,7 @@ impl eframe::App for App {
                 }
             }
         });
+        self.look.focus_ring(&ctx);
     }
 }
 
@@ -747,6 +746,21 @@ impl App {
         }
         self.view = view;
     }
+    /// The foot of the window: a lamp and what happened last.
+    fn status_line(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            let (lamp, words) = if self.status_err {
+                (self.look.theme.fault, self.look.theme.fault)
+            } else {
+                (self.look.light.line, self.look.theme.text)
+            };
+            if !self.status.is_empty() {
+                ui.painter().circle_filled(rect.center(), 3.5, lamp);
+            }
+            ui.add(egui::Label::new(RichText::new(&self.status).color(words)).truncate());
+        });
+    }
     /// The pad: click a control to edit it on the right; below it, the stick and a few
     /// profile-wide settings.
     fn board_view(&mut self, ui: &mut egui::Ui) {
@@ -757,6 +771,7 @@ impl App {
             .or_else(|| self.lcd_tex.as_ref().map(|t| t.id()));
         let clicked = self.board.show(
             ui,
+            &self.look,
             &self.profile,
             self.selected,
             self.analog,

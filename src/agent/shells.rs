@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Background Codex command sessions: group the harness's thread/tool-tagged
-//! processes, then remember only their outer PID and start time. The display
+//! Commands an agent left running in the background: find each one's processes by the mark
+//! its harness puts on them, then remember only the outer PID and start time. The display
 //! checks those PIDs so a finished command disappears without another hook.
+//!
+//! Codex tags a command's environment with its thread and tool call. Claude Code names a
+//! task when a command goes to the background and points that command's stdout at
+//! `.../tasks/ID.output`. A foreground command writes to such a file too, so the file alone
+//! proves nothing: only IDs the harness reported as background are looked up.
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -30,7 +35,9 @@ fn stat(root: &Path, pid: u32) -> Option<Process> {
     })
 }
 
-fn roots(root: &Path, thread: &str, observer: u32) -> Vec<Process> {
+/// The outer process of every command `key` recognises, given a process's /proc directory.
+/// Processes with the same key are one command; the observer and its ancestors are not.
+fn roots(root: &Path, observer: u32, key: impl Fn(&Path) -> Option<Vec<u8>>) -> Vec<Process> {
     let mut excluded = HashSet::new();
     let mut pid = observer;
     while pid > 0 && excluded.len() < 64 && excluded.insert(pid) {
@@ -41,7 +48,6 @@ fn roots(root: &Path, thread: &str, observer: u32) -> Vec<Process> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
-    let thread = format!("CODEX_THREAD_ID={thread}");
     for entry in entries.flatten() {
         let Some(pid) = entry
             .file_name()
@@ -53,34 +59,18 @@ fn roots(root: &Path, thread: &str, observer: u32) -> Vec<Process> {
         if excluded.contains(&pid) {
             continue;
         }
-        let Ok(file) = fs::File::open(entry.path().join("environ")) else {
+        let Some(key) = key(&entry.path()) else {
             continue;
         };
-        let mut env = Vec::new();
-        if file.take(65536).read_to_end(&mut env).is_err() {
-            continue;
-        }
-        if !env.split(|b| *b == 0).any(|v| v == thread.as_bytes()) {
-            continue;
-        }
-        let Some(call) = env
-            .split(|b| *b == 0)
-            .find_map(|v| v.strip_prefix(b"CODEX_TOOL_CALL_ID="))
-        else {
-            continue;
-        };
-        if call.is_empty() || call.len() > 256 {
-            continue;
-        }
         if let Some(p) = stat(root, pid) {
-            groups.entry(call.to_vec()).or_default().push(p);
+            groups.entry(key).or_default().push(p);
         }
     }
     let mut out = Vec::new();
     for group in groups.values() {
         let pids: HashSet<_> = group.iter().map(|p| p.pid).collect();
-        // Sandbox, shell and its children are one tool session. Its outer process
-        // survives while the command is running, even if the shell execs a program.
+        // Sandbox, shell and its children are one command. Its outer process survives
+        // while the command is running, even if the shell execs a program.
         out.extend(group.iter().filter(|p| !pids.contains(&p.parent)).copied());
     }
     out.sort_by_key(|p| p.pid);
@@ -88,16 +78,33 @@ fn roots(root: &Path, thread: &str, observer: u32) -> Vec<Process> {
     out
 }
 
+/// The tool call a process belongs to, if it runs for this Codex thread.
+fn codex_call(proc: &Path, thread: &str) -> Option<Vec<u8>> {
+    let mut env = Vec::new();
+    let file = fs::File::open(proc.join("environ")).ok()?;
+    file.take(65536).read_to_end(&mut env).ok()?;
+    let var = |name: &str| {
+        env.split(|b| *b == 0)
+            .find_map(|v| v.strip_prefix(name.as_bytes())?.strip_prefix(b"="))
+    };
+    let call = var("CODEX_TOOL_CALL_ID")?;
+    (var("CODEX_THREAD_ID")? == thread.as_bytes() && !call.is_empty() && call.len() <= 256)
+        .then(|| call.to_vec())
+}
+
+/// The Claude Code task a process writes its output to, if it is one of `ids`.
+fn claude_task(proc: &Path, ids: &[&str]) -> Option<Vec<u8>> {
+    let out = fs::read_link(proc.join("fd/1")).ok()?;
+    let id = out.file_name()?.to_str()?.strip_suffix(".output")?;
+    (out.parent()?.ends_with("tasks") && ids.contains(&id)).then(|| id.into())
+}
+
 fn path(win: u64) -> Option<PathBuf> {
     Some(super::feed::dir().ok()?.join(format!("shells-{win}")))
 }
 
-pub(super) fn refresh(win: u64, thread: &str) {
-    if thread.is_empty() {
-        return;
-    }
+fn store(win: u64, processes: &[Process]) {
     let Some(path) = path(win) else { return };
-    let processes = roots(Path::new("/proc"), thread, std::process::id());
     let text: String = processes
         .iter()
         .map(|p| format!("{} {}\n", p.pid, p.start))
@@ -106,23 +113,47 @@ pub(super) fn refresh(win: u64, thread: &str) {
     let _ = fs::write(&tmp, text).and_then(|_| fs::rename(tmp, path));
 }
 
-pub(super) fn count(win: u64) -> Option<u32> {
+/// The remembered commands that still run; `None` when nothing was ever recorded.
+fn running(win: u64) -> Option<Vec<Process>> {
     let text = fs::read_to_string(path(win)?).ok()?;
-    Some(
-        text.lines()
-            .filter(|line| {
-                let mut fields = line.split_whitespace();
-                let (Some(pid), Some(start)) = (
-                    fields.next().and_then(|s| s.parse().ok()),
-                    fields.next().and_then(|s| s.parse::<u64>().ok()),
-                ) else {
-                    return false;
-                };
-                stat(Path::new("/proc"), pid).is_some_and(|p| p.start == start)
-            })
-            .count()
-            .min(super::MAX_AGENTS as usize) as u32,
-    )
+    let alive = |line: &str| {
+        let (pid, start) = line.split_once(' ')?;
+        let p = stat(Path::new("/proc"), pid.parse().ok()?)?;
+        (p.start == start.parse::<u64>().ok()?).then_some(p)
+    };
+    Some(text.lines().filter_map(alive).collect())
+}
+
+/// Codex: everything this thread runs now.
+pub(super) fn refresh(win: u64, thread: &str) {
+    if !thread.is_empty() {
+        let key = |proc: &Path| codex_call(proc, thread);
+        store(win, &roots(Path::new("/proc"), std::process::id(), key));
+    }
+}
+
+/// Claude Code: exactly these background tasks run now.
+pub(super) fn set_tasks(win: u64, ids: &[&str]) {
+    let key = |proc: &Path| claude_task(proc, ids);
+    let none = ids.is_empty(); // the usual case, and no reason to walk /proc
+    let found = (!none).then(|| roots(Path::new("/proc"), std::process::id(), key));
+    store(win, &found.unwrap_or_default());
+}
+
+/// Claude Code: this command just went to the background.
+pub(super) fn add_task(win: u64, id: &str) {
+    let mut all = running(win).unwrap_or_default();
+    let key = |proc: &Path| claude_task(proc, &[id]);
+    for p in roots(Path::new("/proc"), std::process::id(), key) {
+        if !all.contains(&p) {
+            all.push(p);
+        }
+    }
+    store(win, &all);
+}
+
+pub(super) fn count(win: u64) -> Option<u32> {
+    Some(running(win)?.len().min(super::MAX_AGENTS as usize) as u32)
 }
 
 pub(super) fn clear(win: u64) {
@@ -156,6 +187,39 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_task_counts_until_it_exits_and_a_foreground_command_never_does() {
+        let _s = Sandbox::new("agent-claude-shells");
+        let tasks = crate::config_dir().join("tasks");
+        fs::create_dir_all(&tasks).unwrap();
+        // Shaped like Claude Code's: a shell whose stdout is the task's file, with the
+        // command as its child and the same stdout.
+        let run = |id: &str, secs: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", &format!("sleep {secs}; true")])
+                .stdout(fs::File::create(tasks.join(format!("{id}.output"))).unwrap())
+                .spawn()
+                .unwrap()
+        };
+        let win = 424243;
+        let (mut long, mut short, mut fore) = (run("b1", "2"), run("b2", "0.4"), run("f1", "2"));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(count(win), None);
+        add_task(win, "b1");
+        add_task(win, "b2");
+        add_task(win, "b2"); // a repeated report is one command
+        assert_eq!(count(win), Some(2));
+        short.wait().unwrap();
+        assert_eq!(count(win), Some(1)); // gone without another hook
+        set_tasks(win, &["b1", "f1"]);
+        assert_eq!(count(win), Some(2)); // the harness's list decides
+        set_tasks(win, &[]);
+        assert_eq!(count(win), Some(0));
+        for child in [&mut long, &mut fore] {
+            child.wait().unwrap();
+        }
+    }
+
+    #[test]
     fn wrappers_and_children_count_once_and_other_threads_do_not_count() {
         let _s = Sandbox::new("agent-shell-roots");
         let root = crate::config_dir().join("proc");
@@ -183,7 +247,7 @@ mod tests {
         process(301, 1, 99, "other", "c");
         process(401, 1, 100, "root", "observer");
         assert_eq!(
-            roots(&root, "root", 401),
+            roots(&root, 401, |proc| codex_call(proc, "root")),
             vec![
                 Process {
                     pid: 101,

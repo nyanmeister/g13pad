@@ -15,6 +15,11 @@ GPLv3-or-later regardless of those alternatives. Included egui font data retain 
 licenses, including the Ubuntu Font License and SIL Open Font License. System-selected
 fonts are not included in this repository. NOTICE does not relicense those font files.
 
+`assets/fonts/Roboto-Regular-subset.ttf` and `Roboto-Medium-subset.ttf`, the editor's
+typeface, are Roboto 3.016 (copyright 2011 The Roboto Project Authors,
+https://github.com/googlefonts/roboto-classic) reduced to Latin, Greek and Cyrillic and
+without hinting, under the SIL Open Font License 1.1 in `LICENSES/OFL-1.1-Roboto.txt`.
+
 libusb and log4cpp are dynamically linked system dependencies under LGPL terms;
 libevdev is a system dependency under MIT. xboxdrv is a separate optional executable
 under GPLv3-or-later and is not bundled. Distribution of binary packages must retain the

@@ -33,9 +33,10 @@ const BEAT: u128 = 1000;
 // Seven 20 ms frames contracted each (asked 2026-10-20: five read as too brief).
 const LUB: std::ops::Range<u128> = 0..140;
 const DUB: std::ops::Range<u128> = 220..360;
-/// Half a blink: the inversion is on for this long, off for this long (permission).
+/// Half a blink: the inversion is on for this long, off for this long (a prompt the agent is
+/// blocked on: a permission, or a question it cannot work past).
 const BLINK_HALF: u128 = 200;
-/// Questions use two seconds per blink, while retaining the current turn colour.
+/// A question the agent works on past uses two seconds per blink, in the turn's colour.
 const QUESTION_HALF: u128 = 1000;
 /// How long a tool-failure (orange) or edit-denial (red) flash shows after its timestamp.
 const FLASH: Duration = Duration::from_millis(350);
@@ -208,7 +209,7 @@ pub fn colour(state: &State, age: Duration, now: SystemTime, rest: [u8; 3]) -> [
     match state {
         State::Turn { .. } | State::Waiting { .. } => rest,
         State::Ask {
-            attention: super::Attention::Question { .. },
+            attention: super::Attention::Question { asynchronous: true },
             started,
             ..
         } => {
@@ -292,7 +293,7 @@ fn inverted(state: &State, age: Duration) -> bool {
             ..
         } => false,
         State::Ask {
-            attention: super::Attention::Question { .. },
+            attention: super::Attention::Question { asynchronous: true },
             ..
         } => (ms / QUESTION_HALF) % 2 == 1,
         State::Ask { .. } => (ms / BLINK_HALF) % 2 == 1,
@@ -648,6 +649,35 @@ mod tests {
             GREEN
         );
         assert!(inverted(&waiting, Duration::from_millis(1000)));
+    }
+
+    #[test]
+    fn a_blocking_question_has_its_own_word_and_the_permission_alarm() {
+        let ask = |attention| State::Ask {
+            attention,
+            started: Some(at(1000)),
+            trailer: Trailer::default(),
+        };
+        let question = ask(crate::agent::Attention::Question {
+            asynchronous: false,
+        });
+        let permission = ask(crate::agent::Attention::Permission);
+        assert_eq!(texts(&question, at(2000)).0, "QUESTION");
+        assert_eq!(texts(&permission, at(2000)).0, "PERMISSIONS");
+        // 200 ms normal, 200 ms inverted, on yellow, for both.
+        for (ms, inverse) in [
+            (0, false),
+            (199, false),
+            (200, true),
+            (399, true),
+            (400, false),
+        ] {
+            for state in [&question, &permission] {
+                let age = Duration::from_millis(ms);
+                assert_eq!(inverted(state, age), inverse, "at {ms} ms");
+                assert_eq!(colour(state, age, at(2000), [0, 200, 255]), YELLOW);
+            }
+        }
     }
 
     #[test]

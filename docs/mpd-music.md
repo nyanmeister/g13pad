@@ -173,6 +173,23 @@ while WAL is active. Restoring an older backup also restores older counter total
 its next projections can overwrite newer MPD summaries. Stop the writer before
 restoring and assess those totals. Uninstalling does not delete listening history.
 
+## The screen's config file
+
+The [now-playing screen](mpd-statistics.md) reads `~/.config/g13map/mpd`, a text file with
+a setting to a line. It need not exist, and an edit shows within about a second.
+
+| Line | Effect |
+| --- | --- |
+| `rows two` | Song and artist on rows of their own, plays between the clocks (default) |
+| `rows one` | `Artist - Song` on one row, and `23 PLAYS, LAST 2026-09-20` on the next |
+| `title pages` | A row too long for the panel turns whole-word pages every four seconds and otherwise stands still (default) |
+| `title glide` | It stands two seconds, slides to its end at 20 pixels a second, stands two seconds and starts over |
+| `title scroll` | It never stops moving, the end followed by the start |
+
+`rows one` with `title scroll` is the screen's original look, in its outline font; every
+other combination uses the pixel font. Text that fits never moves. Unknown lines are
+ignored and the last of two that disagree wins. `g13map mpd preview FILE` follows the file.
+
 ## Boundaries for future extraction
 
 | Layer | Current location | Stable boundary / extraction path |

@@ -252,6 +252,10 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// The backlight this profile lights the pad in: its own, or the driver's starting colour.
+    pub fn backlight(&self) -> [u8; 3] {
+        self.rgb.unwrap_or([31, 0, 127])
+    }
     /// Whether `g13map watch` has to run for this profile to work as saved: a live
     /// display, or a binding the watcher carries out (audio and music controls).
     pub fn needs_watcher(&self) -> bool {

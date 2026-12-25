@@ -1,0 +1,43 @@
+{"at":1063,"event":"status","json":{}}
+{"at":7019,"event":"prompt","json":{}}
+{"at":7896,"event":"status","json":{}}
+{"at":8002,"event":"pretool","json":{"tool_name":"AskUserQuestion"}}
+{"at":14024,"event":"notify","json":{"message":"Claude needs your permission","notification_type":"permission_prompt"}}
+{"at":33127,"event":"posttool","json":{"tool_name":"AskUserQuestion"}}
+{"at":33127,"event":"status","json":{"context_window":{"used_percentage":7}}}
+{"at":33727,"event":"stop","json":{"background_tasks":[]}}
+{"at":34033,"event":"status","json":{"context_window":{"used_percentage":7}}}
+{"at":34410,"event":"substop","json":{"agent_id":"a46151fa888abdd22","agent_type":"","background_tasks":[]}}
+{"at":39645,"event":"prompt","json":{}}
+{"at":40490,"event":"pretool","json":{"tool_name":"Bash"}}
+{"at":40737,"event":"pretool","json":{"tool_name":"Bash"}}
+{"at":40937,"event":"posttool","json":{"tool_name":"Bash","tool_response":{"backgroundTaskId":"b2vwkv6tg"}}}
+{"at":46779,"event":"notify","json":{"message":"Claude needs your permission","notification_type":"permission_prompt"}}
+{"at":72175,"event":"status","json":{"context_window":{"used_percentage":7}}}
+{"at":81229,"event":"posttool","json":{"tool_name":"Bash"}}
+{"at":81899,"event":"stop","json":{"background_tasks":[{"id":"b2vwkv6tg","type":"shell","status":"running"}]}}
+{"at":82218,"event":"status","json":{"context_window":{"used_percentage":8}}}
+{"at":82607,"event":"substop","json":{"agent_id":"a8746b9e57eda2ace","agent_type":"","background_tasks":[{"id":"b2vwkv6tg","type":"shell","status":"running"}]}}
+{"at":87995,"event":"prompt","json":{}}
+{"at":88493,"event":"stop","json":{"background_tasks":[]}}
+{"at":88795,"event":"status","json":{"context_window":{"used_percentage":8}}}
+{"at":89122,"event":"substop","json":{"agent_id":"ac5fe07281fa66208","agent_type":"","background_tasks":[]}}
+{"at":96583,"event":"prompt","json":{}}
+{"at":97591,"event":"pretool","json":{"tool_name":"Agent"}}
+{"at":97697,"event":"substart","json":{"agent_id":"afe6188af77cc2565","agent_type":"general-purpose"}}
+{"at":97706,"event":"posttool","json":{"tool_name":"Agent"}}
+{"at":97987,"event":"status","json":{"context_window":{"used_percentage":8}}}
+{"at":98551,"event":"stop","json":{"background_tasks":[{"id":"afe6188af77cc2565","type":"subagent","status":"running"}]}}
+{"at":98829,"event":"pretool","json":{"tool_name":"Bash","agent_id":"afe6188af77cc2565","agent_type":"general-purpose"}}
+{"at":98885,"event":"status","json":{"context_window":{"used_percentage":8}}}
+{"at":98926,"event":"posttool","json":{"tool_name":"Bash","agent_id":"afe6188af77cc2565","agent_type":"general-purpose","tool_response":{"backgroundTaskId":"bcj681txu"}}}
+{"at":99050,"event":"pretool","json":{"tool_name":"Bash","agent_id":"afe6188af77cc2565","agent_type":"general-purpose"}}
+{"at":99394,"event":"substop","json":{"agent_id":"ad7bc6f99feb38aa1","agent_type":"","background_tasks":[{"id":"afe6188af77cc2565","type":"subagent","status":"running"},{"id":"bcj681txu","type":"shell","status":"running"}]}}
+{"at":105204,"event":"notify","json":{"message":"Claude needs your permission","notification_type":"permission_prompt"}}
+{"at":194900,"event":"status","json":{"context_window":{"used_percentage":8}}}
+{"at":199011,"event":"posttool","json":{"tool_name":"Bash","agent_id":"afe6188af77cc2565","agent_type":"general-purpose"}}
+{"at":200039,"event":"substop","json":{"agent_id":"afe6188af77cc2565","agent_type":"general-purpose","background_tasks":[{"id":"afe6188af77cc2565","type":"subagent","status":"running"}]}}
+{"at":200141,"event":"prompt","json":{}}
+{"at":200826,"event":"stop","json":{"background_tasks":[]}}
+{"at":201102,"event":"status","json":{"context_window":{"used_percentage":8}}}
+{"at":201399,"event":"substop","json":{"agent_id":"ab812415fe9cd576b","agent_type":"","background_tasks":[]}}

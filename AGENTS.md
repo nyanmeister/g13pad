@@ -16,6 +16,7 @@ Read the note for an area before touching it:
 | A program on a key (run bindings) | [run-bindings](docs/notes/run-bindings.md) |
 | A new live screen (LCD mode / integration) | [adding-a-live-screen](docs/notes/adding-a-live-screen.md) |
 | EVERSPACE native observer and ship display | [everspace](docs/notes/everspace.md) |
+| The editor's look: colours, the pad's light, the typeface | the head of [theme.rs](src/gui/theme.rs) |
 | Iterating without the package cycle | [iterating-without-packaging](docs/notes/iterating-without-packaging.md) |
 
 ## The shape
@@ -89,11 +90,13 @@ Read the note for an area before touching it:
 - The CS2 listener's loopback bind can fail in a sandbox with `Operation not permitted`;
   rerun with localhost access rather than changing the listener.
 - Every binary we ship answers `--version` without hardware or a GUI.
-- The version lives in TWO sources that must move together: `Cargo.toml`
-  (`workspace.package.version`, the Rust binaries) and `CMakeLists.txt` `project(... VERSION)`
-  (`PROJECT_VERSION`: the C/C++ binaries' `G13PAD_VERSION` and the `*-version` ctest checks).
-  Bump only Cargo and `check()` fails with `Regex=[<old>]`; the C and Rust binaries then
-  disagree about their own version. (0.3.1, 2026-10-15.)
+- The version lives in THREE sources that must move together: `Cargo.toml`
+  (`workspace.package.version`, the Rust binaries), `CMakeLists.txt` `project(... VERSION)`
+  (`PROJECT_VERSION`: the C/C++ binaries' `G13PAD_VERSION` and the `*-version` ctest checks)
+  and `packaging/PKGBUILD` `pkgver` (the name pacman gives the package). `Cargo.lock` follows
+  Cargo by itself. Bump only Cargo and `check()` fails with `Regex=[<old>]`; the C and Rust
+  binaries then disagree about their own version (0.3.1, 2026-10-15). No check covers
+  `pkgver`: a stale one builds a package named for the previous release.
 - The G13 takes a frame every 10 ms; a 100 ms poll does not limit animation. Collectors,
   presentation clocks and USB timeouts stay independent; skip missed frames.
 - A `cmd &` load generator in a test command outlives the call. Kill its PIDs in the same

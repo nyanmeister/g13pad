@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "g13map"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "eframe",
  "egui",
@@ -813,18 +813,18 @@ dependencies = [
 
 [[package]]
 name = "g13pad-analog"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "g13pad-core",
 ]
 
 [[package]]
 name = "g13pad-core"
-version = "0.3.16"
+version = "0.3.17"
 
 [[package]]
 name = "g13pad-music"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "libc",
  "rand",

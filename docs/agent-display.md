@@ -1,9 +1,10 @@
 # Coding assistant display
 
 The **Agent** display shows the current activity, a turn stopwatch, the previous turn's
-duration and, in the lower right, the background-agent count. Permissions blink yellow.
-Questions blink slowly in the working colour, then green when the turn finishes with a
-question pending. Reported tool errors flash orange.
+duration and, in the lower right, the background-shell and background-agent counts.
+Permissions blink yellow, and so does a question the agent is blocked on; the word tells
+them apart. A question the agent works on past blinks slowly in the working colour, then
+green when the turn finishes with it pending. Reported tool errors flash orange.
 The pulse (a resting lub-dub) is a display animation, not a signal from the model.
 The stopwatch and completed-turn duration use **HH:MM:SS.CC**. TURN and LAST share
 numeric columns, with hours, minutes and seconds aligned; LAST omits hundredths
@@ -18,15 +19,35 @@ progress segments, keeping the pulsing heart clear. An unknown reading draws no 
 The latest reading survives normal turn/phase changes; compaction clears it until a new
 measurement is available.
 
-**Background shells.** Codex's SHELL/SHELLS count sits above AGENT/AGENTS. Counts are
-right-aligned in a two-digit field and the words share one column. The observer uses
-Codex's thread/tool-call process tags, grouping a sandbox, shell and child programs as
-one session. The display checks recorded PIDs and their start times, so an exited command
-disappears without another hook or tool poll. Discovery refreshes at the next tool start,
-tool completion, prompt or turn end; a newly backgrounded command can appear at the next
-such event. Untracked/detached jobs and processes whose
-environment cannot be read may be absent. Claude's background-shell collection is not
-implemented; its subagent counter still works.
+**Background shells.** The SHELL/SHELLS count sits above AGENT/AGENTS. Counts are
+right-aligned in a two-digit field and the words share one column. The feeder records each
+background command's outer PID and start time, and the display checks those, so an exited
+command disappears without another hook or tool poll.
+
+- Codex: the feeder looks for its thread/tool-call process tags, grouping a sandbox, shell
+  and child programs as one session, at the next tool start, tool completion, prompt or
+  turn end. A newly backgrounded command can appear at the next such event.
+- Claude Code: a command that goes to the background names its task in the tool's result
+  (`tool_response.backgroundTaskId`), and its process writes to `tasks/ID.output`. A
+  foreground command has such a file too but never that field, so it is not counted. Stop
+  and SubagentStop carry the harness's list of running tasks (`background_tasks`), which
+  replaces the count. A subagent's background commands count, as they do in that list;
+  Monitor watches do not.
+
+Untracked/detached jobs and processes whose environment or descriptors cannot be read may
+be absent.
+
+**Subagents.** The screen shows the session you are driving. A tool event from inside a
+subagent carries `agent_id`, in Claude Code and Codex both, and changes neither the
+activity nor the clock, nor the colour: a finished turn stays READY with its agents
+counted beside it. The exception is a permission prompt, which waits in your terminal
+whoever asked. Claude Code's notification does not say who, so the next tool any subagent
+finishes takes it down; with several running that can be early.
+
+A Codex thread that Claude Code opened through its Codex plugin gets no feed. Its rollout
+names Claude Code as the `originator`, and without that check it would take over the
+Claude terminal's feed, or a Codex terminal's in the same directory. For the same reason
+any Codex started from Claude's shell without a terminal of its own gets none.
 
 **A key that raises the agent's terminal.** `g13map agent focus` activates the terminal
 window of the agent waiting on you (a permission or question, the longest-pending first),
@@ -48,8 +69,8 @@ g13map focus set kitty coding
 Use an existing profile name and your terminal's window class. Hooks require the
 terminal's exported `WINDOWID` and the same `XDG_RUNTIME_DIR` as `g13map-watch`.
 The display follows the last focused agent terminal when you focus something else.
-Several sessions in one terminal window share its feed; use separate windows when
-their states need to remain separate. Codex hooks run inside a shared app-server whose
+Several sessions in one terminal window share its feed, a `claude -p` run from an agent's
+shell included; use separate windows when their states need to remain separate. Codex hooks run inside a shared app-server whose
 `WINDOWID` is the terminal it was first started from, so the feeder keys a Codex session
 to the `codex` process whose working directory matches the hook's `cwd` and uses that
 process's `WINDOWID`; the pairing is remembered per session (a `session-ID` file beside
@@ -61,8 +82,20 @@ The pulse beats sixty times a minute as a lub-dub; it is a display animation.
 
 `g13map agent hooks` prints the entries to merge into `~/.claude/settings.json`.
 Keep any existing hooks. The hook command is `g13map agent feed EVENT`. The agent count
-follows `SubagentStart`/`SubagentStop` (since 0.3.9; before, an `Agent` tool call counted
-at once, so a refused spawn stayed counted until the turn ended).
+follows `SubagentStart`/`SubagentStop`, not `Agent` calls, which can be refused. It carries
+across turns, since a background agent outlives the turn that spawned it, and each Stop
+corrects it from `background_tasks`. Claude Code's internal helpers (prompt suggestions,
+side questions) send a SubagentStop with an empty `agent_type` after a turn; it is ignored.
+
+After an upgrade from 0.3.16 or older, run it again: `PostToolUseFailure`, `StopFailure` and
+`Interrupt` joined the list in 0.3.17, and nothing adds them to your settings for you.
+`Interrupt` needs Claude Code 2.1.335 or later.
+
+An open question also sends the `permission_prompt` notification after about six seconds,
+worded like any other; a question already on screen stays one. `PostToolUseFailure`,
+`StopFailure` and `Interrupt` are separate events: without their entries a failed tool
+does not flash and keeps its name on the screen, and an interrupted turn looks busy until
+the idle notification a minute later.
 
 For the context ring, the status line command hands its stdin JSON on to
 `g13map agent feed status` after printing (it reads `context_window.used_percentage` and
@@ -102,13 +135,13 @@ definitions. This changes only PermissionRequest's command to the explicit
 HumanPermissionRequest adapter event. Claude Code's human notifications retain
 their blinking state.
 
-Codex's request_user_input tools show **QUESTION**, with one-second normal and
-inverted holds (one full blink every two seconds). It keeps the working backlight colour
+Codex's request_user_input tools show **QUESTION**. The asynchronous one has one-second
+normal and inverted holds (one full blink every two seconds). It keeps the working backlight colour
 while the turn runs, then green after Stop, with the elapsed turn frozen. An
 asynchronous question stays visible through independent work and Stop until the
-next user prompt or session end; a synchronous question clears when its tool
-returns. Claude Code's AskUserQuestion uses the same synchronous presentation.
-Actual permissions retain their faster yellow blink; remote checks stay steady.
+next user prompt or session end. A synchronous question clears when its tool returns;
+since the agent can do nothing until then, it takes the permission's faster yellow blink.
+Claude Code's AskUserQuestion is synchronous. Remote checks stay steady.
 
 Hooks run synchronously with a three-second timeout. The feeder is silent, exits
 successfully even without a terminal ID, stores no prompt/tool/transcript contents,
